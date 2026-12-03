@@ -1,0 +1,9 @@
+phonemes: phonemes.json
+linguistic: ../dsmain/linguistic.onnx
+dur: dur.onnx
+use_continuous_acceleration: true
+sample_rate: 44100
+hidden_size: 256
+hop_size: 512
+predict_dur: true
+use_lang_id: false

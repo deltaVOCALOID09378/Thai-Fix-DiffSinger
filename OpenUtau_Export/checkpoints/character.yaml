@@ -1,0 +1,7 @@
+name: checkpoints
+singer_type: diffsinger
+text_file_encoding: utf-8
+default_phonemizer: OpenUtau.Core.DiffSinger.DiffSingerPhonemizer
+image: ''
+portrait: ''
+portrait_opacity: 0.45

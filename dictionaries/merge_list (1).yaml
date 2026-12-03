@@ -1,0 +1,14 @@
+# ==============================================================================
+# File Name: merge_list.yaml
+# Version: 2.0
+# Made And Checked By DELTA SYNTH & All Code Agentic AI Engine
+# Original by DiffTrainer
+# Role: DiffTrainer Phoneme Merges Configuration (TH / EN / JA, Clean Japanese Phonemes)
+# ==============================================================================
+
+merged_phoneme_groups:
+  - [a, th/a, en/aa]
+  - [i, th/i, en/iy]
+  - [u, th/u, en/uw]
+  - [e, th/e, en/eh]
+  - [o, th/o, en/ow]

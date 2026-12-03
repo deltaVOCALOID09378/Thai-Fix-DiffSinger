@@ -1,0 +1,24 @@
+# Pack 5 (15 Languages Global/Euro): TH EN JP CH KO FR ES RU DE FI IT PT PL NL SV
+dictionaries:
+  th: thai_dict.txt
+  en: arpasing_dict.txt
+  ja: japanese_dict.txt
+  zh: opencpop-extension.txt
+  ko: korean_dict.txt
+  fr: french_dict.txt
+  es: spanish_dict.txt
+  ru: russian_dict.txt
+  de: german_dict.txt
+  fi: finnish_dict.txt
+  it: italian_dict.txt
+  pt: portuguese_dict.txt
+  pl: polish_dict.txt
+  nl: dutch_dict.txt
+  sv: swedish_dict.txt
+extra_phonemes:
+- SP
+- AP
+- pau
+- sil
+- br
+merge_list: merge_list.yaml

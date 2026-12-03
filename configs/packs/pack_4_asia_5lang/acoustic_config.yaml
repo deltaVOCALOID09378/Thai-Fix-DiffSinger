@@ -1,0 +1,180 @@
+# Pack 4 (5 Languages): TH EN JP CH KO - แพ็ค 5 ภาษา
+base_config:
+- configs/base.yaml
+task_cls: training.acoustic_task.AcousticTask
+use_fused_kernels: false
+dictionaries:
+  th: dictionaries/thai_dict.txt
+  en: dictionaries/arpasing_dict.txt
+  ja: dictionaries/japanese_dict.txt
+  zh: dictionaries/opencpop-extension.txt
+  ko: dictionaries/korean_dict.txt
+extra_phonemes:
+- SP
+- AP
+- pau
+- sil
+- br
+merged_phoneme_groups:
+- - a
+  - th/a
+  - en/aa
+- - i
+  - th/i
+  - en/iy
+- - u
+  - th/u
+  - en/uw
+- - e
+  - th/e
+  - en/eh
+- - o
+  - th/o
+  - en/ow
+datasets:
+- raw_data_dir: data/thai_singer/speaker_01
+  speaker: speaker_01
+  spk_id: 0
+  language: th
+  test_prefixes:
+  - song_01_0001
+  - song_01_0002
+  - song_01_0003
+vocoder: NsfHifiGAN
+vocoder_ckpt: checkpoints/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/model.ckpt
+audio_sample_rate: 44100
+audio_num_mel_bins: 128
+hop_size: 512
+fft_size: 2048
+win_size: 2048
+fmin: 40
+fmax: 16000
+binarization_args:
+  num_workers: 0
+augmentation_args:
+  random_pitch_shifting:
+    enabled: true
+    range:
+    - -3.0
+    - 3.0
+    scale: 0.25
+  fixed_pitch_shifting:
+    enabled: false
+    targets:
+    - -5.0
+    - 5.0
+    scale: 0.5
+  random_time_stretching:
+    enabled: true
+    range:
+    - 0.5
+    - 2.0
+    scale: 0.5
+binary_data_dir: data/thai_singer_acoustic/binary
+binarizer_cls: preprocessing.acoustic_binarizer.AcousticBinarizer
+spec_min:
+- -12
+spec_max:
+- 0
+mel_vmin: -14.0
+mel_vmax: 4.0
+mel_base: e
+energy_smooth_width: 0.06
+breathiness_smooth_width: 0.06
+voicing_smooth_width: 0.06
+tension_smooth_width: 0.06
+use_lang_id: true
+num_lang: 5
+use_spk_id: false
+num_spk: 1
+use_mix_ln: false
+mix_ln_layer:
+- 0
+- 2
+use_energy_embed: true
+use_breathiness_embed: true
+use_voicing_embed: false
+use_tension_embed: false
+use_key_shift_embed: true
+use_speed_embed: true
+diffusion_type: reflow
+use_dual_timestep: true
+time_scale_factor: 1000
+timesteps: 1000
+max_beta: 0.02
+enc_ffn_kernel_size: 3
+use_rope: true
+rope_interleaved: false
+rope_theta: 10000
+use_stretch_embed: true
+use_variance_scaling: true
+rel_pos: true
+sampling_algorithm: euler
+sampling_steps: 20
+diff_accelerator: ddim
+diff_speedup: 10
+hidden_size: 384
+backbone_type: lynxnet2
+backbone_args:
+  num_channels: 1024
+  num_layers: 6
+  kernel_size: 31
+  dropout_rate: 0.0
+  use_conditioner_cache: true
+  glu_type: atanglu
+main_loss_type: l1
+main_loss_log_norm: false
+schedule_type: linear
+use_shallow_diffusion: true
+T_start: 0.4
+T_start_infer: 0.4
+K_step: 400
+K_step_infer: 400
+shallow_diffusion_args:
+  train_aux_decoder: true
+  train_diffusion: true
+  val_gt_start: false
+  aux_decoder_arch: convnext
+  aux_decoder_args:
+    num_channels: 512
+    num_layers: 6
+    kernel_size: 7
+    dropout_rate: 0.1
+  aux_decoder_grad: 0.1
+lambda_aux_mel_loss: 0.2
+num_sanity_val_steps: 1
+optimizer_args:
+  optimizer_cls: modules.optimizer.muon.Muon_AdamW
+  lr: 0.0004
+  muon_args:
+    weight_decay: 0.1
+  adamw_args:
+    weight_decay: 0.0
+lr_scheduler_args:
+  step_size: 5000
+  gamma: 0.8
+max_batch_frames: 50000
+max_batch_size: 9
+dataset_size_key: lengths
+val_with_vocoder: true
+val_check_interval: 2000
+num_valid_plots: 10
+max_updates: 100000
+num_ckpt_keep: 8
+permanent_ckpt_start: 40000
+permanent_ckpt_interval: 10000
+pe: rmvpe
+pe_ckpt: checkpoints/rmvpe/model.pt
+hnsep: vr
+hnsep_ckpt: checkpoints/vr/model.pt
+f0_min: 40
+f0_max: 1600
+finetune_enabled: true
+finetune_ckpt_path: checkpoints/pretrain/acoustic_pretrain_spk-dropped.ckpt
+finetune_ignored_params:
+- model.fs2.encoder.embed_tokens
+- model.fs2.txt_embed
+- model.fs2.spk_embed
+finetune_strict_shapes: false
+freezing_enabled: false
+frozen_params: []

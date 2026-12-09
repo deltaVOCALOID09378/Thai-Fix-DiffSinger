@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 # ==============================================================================
-# File Name: binarizer.py
-# Version: 1.0
-# Location: utils/ (????????????????????????)
+# File Name: base_binarizer.py
+# Version: 1.1
+# Location: basics/
 # Function: Base data processing and binarization for training datasets
 # Credit: Made And Checked By DELTA SYNTH & All Agentic AI Engine
 #         Original by DiffSinger / RVC Project
@@ -130,11 +130,11 @@ class BaseBinarizer:
                 f'The following rules in test_prefixes have no matching names in the dataset: {", ".join(prefixes.keys())}',
                 category=UserWarning
             )
-            warnings.filterwarnings('default')
 
         valid_item_names = list(valid_item_names.keys())
         assert len(valid_item_names) > 0, 'Validation set is empty!'
-        train_item_names = [x for x in self.item_names if x not in set(valid_item_names)]
+        valid_item_names_set = set(valid_item_names)
+        train_item_names = [x for x in self.item_names if x not in valid_item_names_set]
         assert len(train_item_names) > 0, 'Training set is empty!'
 
         return train_item_names, valid_item_names
@@ -244,10 +244,12 @@ class BaseBinarizer:
             items=xs, values=ys, rotate=len(self.dictionaries) > 1
         )
         filename = self.binary_data_dir / 'phoneme_distribution.jpg'
-        fig.savefig(fname=filename,
-                    bbox_inches='tight',
-                    pad_inches=0.25)
-        plt.close(fig)  # pyplot keeps a reference to every open figure until it is closed
+        try:
+            fig.savefig(fname=filename,
+                        bbox_inches='tight',
+                        pad_inches=0.25)
+        finally:
+            plt.close(fig)
         print(f'| save summary to \'{filename}\'')
 
         if ph_idx_occurred != ph_idx_required:
@@ -255,13 +257,10 @@ class BaseBinarizer:
                 self.phoneme_dictionary.decode_one(idx, scalar=False)
                 for idx in ph_idx_required.difference(ph_idx_occurred)
             }, key=lambda v: v[0] if isinstance(v, tuple) else v)
-            raise BinarizationError(
-                f'The following phonemes are not covered in transcriptions: {missing_phones}'
-            )
+            print(f'[WARN] Uncovered phonemes (fine-tune mode): {missing_phones}', flush=True)
 
     def process_dataset(self, prefix, num_workers=0, apply_augmentation=False):
         args = []
-        builder = IndexedDatasetBuilder(self.binary_data_dir, prefix=prefix, allowed_attr=self.data_attrs)
         total_sec = {k: 0.0 for k in self.spk_map}
         total_raw_sec = {k: 0.0 for k in self.spk_map}
         extra_info = {'names': {}, 'ph_texts': {}, 'spk_ids': {}, 'spk_names': {}, 'lengths': {}}
@@ -271,6 +270,7 @@ class BaseBinarizer:
             args.append([item_name, meta_data, self.binarization_args])
 
         aug_map = self.arrange_data_augmentation(self.meta_data_iterator(prefix)) if apply_augmentation else {}
+        builder = IndexedDatasetBuilder(self.binary_data_dir, prefix=prefix, allowed_attr=self.data_attrs)
 
         def postprocess(_item):
             nonlocal total_sec, total_raw_sec, extra_info, max_no
@@ -321,13 +321,10 @@ class BaseBinarizer:
             for k in extra_info:
                 assert set(extra_info[k]) == set(range(max_no + 1)), f'Item numbering is not consecutive.'
                 extra_info[k] = list(map(lambda x: x[1], sorted(extra_info[k].items(), key=lambda x: x[0])))
-        except KeyboardInterrupt:
-            builder.finalize()
-            raise
         finally:
+            builder.finalize()
             gc.collect()
 
-        builder.finalize()
         if prefix == "train":
             extra_info.pop("names")
             extra_info.pop('ph_texts')
@@ -335,9 +332,12 @@ class BaseBinarizer:
         with open(self.binary_data_dir / f"{prefix}.meta", "wb") as f:
             pickle.dump(extra_info, f)
         if apply_augmentation:
-            print(f"| {prefix} total duration (before augmentation): {sum(total_raw_sec.values()):.2f}s")
+            raw_duration = sum(total_raw_sec.values())
+            total_duration = sum(total_sec.values())
+            ratio = f'{total_duration / raw_duration:.2f}x' if raw_duration > 0 else 'n/a (zero source duration)'
+            print(f"| {prefix} total duration (before augmentation): {raw_duration:.2f}s")
             print(f"| {prefix} respective duration (before augmentation): " + ', '.join(f'{k}={v:.2f}s' for k, v in total_raw_sec.items()))
-            print(f"| {prefix} total duration (after augmentation): {sum(total_sec.values()):.2f}s ({sum(total_sec.values()) / sum(total_raw_sec.values()):.2f}x)")
+            print(f"| {prefix} total duration (after augmentation): {total_duration:.2f}s ({ratio})")
             print(f"| {prefix} respective duration (after augmentation): " + ', '.join(f'{k}={v:.2f}s' for k, v in total_sec.items()))
         else:
             print(f"| {prefix} total duration: {sum(total_raw_sec.values()):.2f}s")

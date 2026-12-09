@@ -1,0 +1,25 @@
+base_config:
+- configs/acoustic.yaml
+dictionaries:
+  th: dictionaries/thai_dict.txt
+datasets:
+- raw_data_dir: data/Kochujang/raw
+  speaker: DELTA_Singer
+  spk_id: 0
+  language: th
+  test_prefixes: []
+binary_data_dir: data/Kochujang/binary_acoustic
+vocoder: NsfHifiGAN
+vocoder_ckpt: checkpoints/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/model.ckpt
+pe: rmvpe
+use_energy_embed: true
+use_breathiness_embed: true
+use_voicing_embed: true
+use_tension_embed: true
+max_batch_size: 2
+max_batch_frames: 12000
+ds_workers: 0
+max_updates: 60000
+pl_trainer_accelerator: cpu
+pl_trainer_devices: 1
+pl_trainer_precision: 32-true

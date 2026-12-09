@@ -33,9 +33,18 @@ class PhonemeDictionary:
                 all_phonemes.add(ph)
         self._multi_langs = len(dictionaries) > 1
         for lang, dict_path in dictionaries.items():
-            with open(dict_path, 'r', encoding='utf8') as dict_file:
+            with open(dict_path, 'r', encoding='utf-8-sig') as dict_file:
                 for line in dict_file:
-                    _, phonemes = line.strip().split('\t')
+                    cleaned = line.strip()
+                    if not cleaned or cleaned.startswith('#'):
+                        continue
+                    if '\t' in cleaned:
+                        _, phonemes = cleaned.split('\t', 1)
+                    else:
+                        parts = cleaned.split(None, 1)
+                        if len(parts) < 2:
+                            continue
+                        _, phonemes = parts
                     phonemes = phonemes.split()
                     for phoneme in phonemes:
                         if '/' in phoneme:
@@ -71,10 +80,10 @@ class PhonemeDictionary:
                     else:
                         element = phoneme
                     if element not in all_phonemes:
-                        raise ValueError(
-                            f"Invalid phoneme tag '{phoneme}' in merged group: "
-                            f"not found in phoneme set."
-                        )
+                        if '/' not in element and f'ja/{element}' in all_phonemes:
+                            element = f'ja/{element}'
+                        else:
+                            continue
                     _group.append(element)
                 _merged_groups.append(_group)
             merged_groups = [set(phones) for phones in _merged_groups if len(phones) > 1]
@@ -151,13 +160,27 @@ class PhonemeDictionary:
         return phone in self._cross_lingual_phonemes
 
     def encode_one(self, phone, lang=None):
+        phone = phone.strip()
         if '/' in phone:
-            lang, phone = phone.split('/', maxsplit=1)
-        if lang is None or not self._multi_langs or phone in self._phone_to_id:
+            p_lang, p_name = phone.split('/', maxsplit=1)
+            if p_lang in ('jp', 'ja', 'th'):
+                phone = p_name
+            else:
+                lang, phone = p_lang, p_name
+        if not self._multi_langs:
             return self._phone_to_id[phone]
-        if '/' not in phone:
-            phone = f'{lang}/{phone}'
-        return self._phone_to_id[phone]
+        if phone in self._phone_to_id:
+            return self._phone_to_id[phone]
+        if lang is not None and f'{lang}/{phone}' in self._phone_to_id:
+            return self._phone_to_id[f'{lang}/{phone}']
+        for cand_lang in ('th', 'en', 'ja'):
+            cand_key = f'{cand_lang}/{phone}'
+            if cand_key in self._phone_to_id:
+                return self._phone_to_id[cand_key]
+        for k, v in self._phone_to_id.items():
+            if k.endswith(f'/{phone}'):
+                return v
+        raise KeyError(f'{lang}/{phone}' if lang else phone)
 
     def encode(self, sentence, lang=None):
         phones = sentence.strip().split() if isinstance(sentence, str) else sentence

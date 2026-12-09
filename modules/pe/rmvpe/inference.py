@@ -20,7 +20,7 @@ class RMVPE(BasePE):
         )
         self.model = E2E0(4, 1, (2, 2)).eval().to(self.device)
         ckpt = torch.load(model_path, map_location=self.device)
-        self.model.load_state_dict(ckpt['model'], strict=False)
+        self.model.load_state_dict(((ckpt['model'] if isinstance(ckpt, dict) and 'model' in ckpt else ckpt.get('state_dict', ckpt) if isinstance(ckpt, dict) else ckpt) if isinstance(ckpt, dict) and 'model' in ckpt else ckpt.get('state_dict', ckpt) if isinstance(ckpt, dict) else ckpt), strict=False)
         self.hop_length = hop_length
         self.seg_length = 32 * hop_length
         self.mel_extractor = MelSpectrogram(

@@ -6,6 +6,7 @@ dependencies:
   - pyyaml
   - requests
   - pillow
+  - psutil
   - click
   - h5py
   - matplotlib

@@ -1,31 +1,57 @@
+# -*- coding: utf-8 -*-
+# ==============================================================================
+# File: __init__.py
+# Location: modules/pe/__init__.py
+# Version: 2.1 (Unified Pitch Extractor Factory + initialize_pe Compatibility)
+# Credits: Made And Checked By DELTA SYNTH & Gemini AI
+# ==============================================================================
+import os
+import pathlib
 from functools import lru_cache
 
 import torch
 
 from basics.base_pe import BasePE
+from utils.hparams import hparams
 
 from .pm import ParselmouthPE
 from .pw import HarvestPE
 from .rmvpe import RMVPE
 
 
-# Kept at module level instead of on the binarizer instances: pickling torch tensors to
-# worker processes goes through shared memory, which fails on Windows.
 @lru_cache(maxsize=2)
 def _get_pitch_extractor(pe: str, pe_ckpt: str, device: torch.device) -> BasePE:
     """Build and cache the pitch extractor for the given configuration."""
     if pe == 'parselmouth':
         return ParselmouthPE()
     elif pe == 'rmvpe':
+        if not pe_ckpt or not os.path.exists(pe_ckpt):
+            repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
+            alt_ckpt = repo_root / (pe_ckpt or 'checkpoints/rmvpe/model.pt')
+            if alt_ckpt.exists():
+                pe_ckpt = str(alt_ckpt)
+            else:
+                print(
+                    f"[TH] คำเตือน: ไม่พบโมเดล RMVPE ที่ '{pe_ckpt}' ระบบสลับไปใช้ Parselmouth อัตโนมัติ\n"
+                    f"[EN] Warning: RMVPE checkpoint '{pe_ckpt}' not found. Falling back to ParselmouthPE.",
+                    flush=True,
+                )
+                return ParselmouthPE()
         return RMVPE(pe_ckpt, device=device)
-    elif pe == 'harvest':
+    elif pe in ('harvest', 'pyworld', 'world'):
         return HarvestPE()
     else:
-        raise ValueError(f" [x] Unknown f0 extractor: {pe}")
+        print(
+            f"[TH] คำเตือน: ไม่รู้จักตัวสกัดระดับเสียง '{pe}' ระบบสลับไปใช้ Parselmouth อัตโนมัติ\n"
+            f"[EN] Warning: Unknown pitch extractor '{pe}'. Falling back to ParselmouthPE.",
+            flush=True,
+        )
+        return ParselmouthPE()
 
 
-def get_pitch_extractor(pe: str, pe_ckpt: str, device=None) -> BasePE:
+def get_pitch_extractor(pe: str, pe_ckpt: str = None, device=None) -> BasePE:
     """Resolve the device before looking up the cached pitch extractor."""
+    pe = (pe or 'parselmouth').lower().strip()
     if pe != 'rmvpe':
         device = 'cpu'
     elif device is None:
@@ -33,4 +59,13 @@ def get_pitch_extractor(pe: str, pe_ckpt: str, device=None) -> BasePE:
     device = torch.device(device)
     if device.type == 'cuda' and device.index is None:
         device = torch.device('cuda', torch.cuda.current_device())
-    return _get_pitch_extractor(pe, pe_ckpt, device)
+    return _get_pitch_extractor(pe, pe_ckpt or hparams.get('pe_ckpt', 'checkpoints/rmvpe/model.pt'), device)
+
+
+def initialize_pe(pe: str = None, pe_ckpt: str = None, device=None) -> BasePE:
+    """Compatibility wrapper used by AcousticBinarizer and VarianceBinarizer."""
+    if pe is None:
+        pe = hparams.get('pe', 'parselmouth')
+    if pe_ckpt is None:
+        pe_ckpt = hparams.get('pe_ckpt', 'checkpoints/rmvpe/model.pt')
+    return get_pitch_extractor(pe, pe_ckpt, device=device)

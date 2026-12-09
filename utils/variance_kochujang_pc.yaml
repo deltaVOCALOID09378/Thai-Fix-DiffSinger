@@ -1,0 +1,182 @@
+# ==============================================================================
+# File Name: variance_kochujang_pc.yaml
+# Target System: Thai-Fix-DiffSinger (Windows PC / CPU FP32 Ready)
+# Architecture: Kochujang Variance (LYNXNet + hidden_size 256)
+# Supported Languages: Thai (PRINTmov), English (ARPAbet), Japanese (Clean - No ja/)
+# Credits: Made And Checked By DELTA SYNTH & Gemini AI
+# ==============================================================================
+
+base_config:
+  - configs/base.yaml
+
+task_cls: training.variance_task.VarianceTask
+binarizer_cls: preprocessing.variance_binarizer.VarianceBinarizer
+
+# พจนานุกรม 3 ภาษา: ไทย (PRINTmov), อังกฤษ (ARPAbet), ญี่ปุ่น (ไร้ prefix ja/)
+dictionaries:
+  th: dictionaries/thai_dict.txt
+  en: dictionaries/arpasing_dict.txt
+  ja: dictionaries/japanese_dict.txt
+
+extra_phonemes:
+  - SP
+  - AP
+  - pau
+  - sil
+  - br
+
+merged_phoneme_groups:
+  - [th/a, en/aa]
+  - [th/i, en/iy]
+  - [th/u, en/uw]
+  - [th/e, en/eh]
+  - [th/o, en/ow]
+
+# ข้อมูลชุดเสียงบน Windows PC (แก้จากพาธ Colab /content/... และแก้ย่อหน้า test_prefixes แล้ว)
+datasets:
+  - raw_data_dir: data/thai_singer/speaker_01
+    speaker: Kochujang
+    spk_id: 0
+    language: th
+    test_prefixes:
+      - EN03_seg074
+      - JP04_seg034
+      - JP04_seg104
+
+binary_data_dir: data/kochujang_variance/binary
+work_dir: checkpoints/kochujang_variance
+
+audio_sample_rate: 44100
+hop_size: 512
+fft_size: 2048
+win_size: 2048
+f0_min: 65
+f0_max: 1100
+
+binarization_args:
+  num_workers: 0
+  prefer_ds: false
+  shuffle: true
+
+# เปิดใช้ 3 ภาษา (th, en, ja) สำหรับ OpenUtau Multi-Language Voicebank
+use_lang_id: true
+num_lang: 3
+use_spk_id: false
+num_spk: 1
+
+# พารามิเตอร์ทำนายตามต้นฉบับ Kochujang (Dur + Pitch + Tension + Voicing)
+predict_dur: true
+predict_pitch: true
+predict_energy: false
+predict_breathiness: false
+predict_tension: true
+predict_voicing: true
+
+energy_db_min: -96.0
+energy_db_max: -12.0
+energy_smooth_width: 0.12
+breathiness_db_min: -96.0
+breathiness_db_max: -20.0
+breathiness_smooth_width: 0.12
+voicing_smooth_width: 0.12
+tension_smooth_width: 0.06
+
+# โครงสร้างหลักของ Kochujang (LYNXNet + hidden_size 256)
+hidden_size: 256
+num_heads: 2
+enc_layers: 4
+enc_ffn_kernel_size: 3
+ffn_act: gelu
+dropout: 0.1
+use_pos_embed: true
+use_rope: true
+use_glide_embed: false
+use_melody_encoder: true
+melody_encoder_args:
+  enc_layers: 4
+  hidden_size: 128
+
+dur_prediction_args:
+  hidden_size: 512
+  loss_type: mse
+  num_layers: 5
+
+pitch_prediction_args:
+  backbone_type: lynxnet
+  backbone_args:
+    dilation_cycle_length: 5
+    num_channels: 512
+    num_layers: 6
+
+variances_prediction_args:
+  backbone_type: lynxnet
+  backbone_args:
+    dilation_cycle_length: 4
+    num_channels: 384
+    num_layers: 6
+
+# Diffusion & Reflow Settings
+diffusion_type: reflow
+K_step: 1000
+timesteps: 1000
+schedule_type: linear
+sampling_algorithm: euler
+sampling_steps: 20
+diff_accelerator: unipc
+diff_speedup: 10
+
+# Pitch & Harmonic-Noise Extractor (ปลอดภัยบน Windows PC ไม่มี VR ckpt)
+pe: parselmouth
+pe_ckpt: checkpoints/rmvpe/model.pt
+hnsep: world
+hnsep_ckpt: checkpoints/vr/model.pt
+
+# การฝึกสอนบน Windows PC (CPU FP32 + AdamW ตามต้นฉบับ Kochujang)
+pl_trainer_accelerator: cpu
+pl_trainer_devices: auto
+pl_trainer_num_nodes: 1
+pl_trainer_precision: 32-true
+pl_trainer_strategy: auto
+use_fused_kernels: false
+nccl_p2p: false
+
+optimizer_args:
+  optimizer_cls: torch.optim.AdamW
+  lr: 0.0006
+  beta1: 0.9
+  beta2: 0.98
+  weight_decay: 0
+
+lr_scheduler_args:
+  scheduler_cls: torch.optim.lr_scheduler.StepLR
+  step_size: 10000
+  gamma: 0.75
+
+accumulate_grad_batches: 1
+clip_grad_norm: 1
+ds_workers: 0
+dataloader_prefetch_factor: 2
+sampler_frame_count_grid: 6
+sort_by_len: true
+max_batch_frames: 80000
+max_batch_size: 12
+max_val_batch_frames: 60000
+max_val_batch_size: 1
+max_updates: 160000
+log_interval: 100
+val_check_interval: 2000
+num_sanity_val_steps: 1
+num_valid_plots: 10
+num_ckpt_keep: 5
+
+# Fine-tuning จาก Checkpoint ของ Kochujang (วางไฟล์ .ckpt ของ Kochujang ไว้ที่พาธนี้)
+finetune_enabled: true
+finetune_ckpt_path: checkpoints/Kochujang New/model_ckpt_steps_latest.ckpt
+finetune_strict_shapes: false
+finetune_ignored_params:
+  - model.spk_embed
+  - model.fs2.txt_embed
+  - model.fs2.encoder.embed_tokens
+  - model.fs2.lang_embed
+freezing_enabled: false
+frozen_params: []

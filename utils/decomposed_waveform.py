@@ -65,8 +65,15 @@ class DecomposedWaveform:
                 device=device
             )
         elif algorithm == 'vr':
+            # [DELTA_SYNTH_PATCH] vr->world fallback
+            import os as _os
+            hnsep_ckpt = hparams.get('hnsep_ckpt', 'checkpoints/vr/model.pt')
+            if not hnsep_ckpt or not _os.path.exists(hnsep_ckpt):
+                print(f'[TH] ไม่พบโมเดล VR ({hnsep_ckpt}) -> สลับไปใช้ PyWorld อัตโนมัติ\n[EN] VR ckpt missing -> Falling back to PyWorld', flush=True)
+                obj = object.__new__(DecomposedWaveformPyWorld)
+                obj._init(waveform=waveform, samplerate=samplerate, f0=f0, hop_size=hop_size, fft_size=fft_size, win_size=win_size, device=device)
+                return obj
             obj = object.__new__(DecomposedWaveformVocalRemover)
-            hnsep_ckpt = hparams['hnsep_ckpt']
             # noinspection PyProtectedMember
             obj._init(
                 waveform=waveform, samplerate=samplerate, f0=f0, hop_size=hop_size,

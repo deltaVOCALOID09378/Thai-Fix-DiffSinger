@@ -137,7 +137,11 @@ class BaseTask(pl.LightningModule):
         #     raise RuntimeError("")
 
         if pre_train_ckpt_path is not None:
-            ckpt = torch.load(pre_train_ckpt_path)
+            # [DELTA_SYNTH_PATCH] safe cpu torch.load
+            try:
+                ckpt = torch.load(pre_train_ckpt_path, map_location='cpu', weights_only=False)
+            except TypeError:
+                ckpt = torch.load(pre_train_ckpt_path, map_location='cpu')
             # if ckpt.get('category') is None:
             #     raise RuntimeError("")
 

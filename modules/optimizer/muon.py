@@ -28,7 +28,7 @@ def zeropower_via_newtonschulz5(G: Tensor, steps: int) -> Tensor:
     # Ensure spectral norm is at most 1
     X = F.normalize(X, p=2.0, dim=(-2, -1), eps=1e-7)
     
-    X = X.to(torch.float16)
+    X = X.to(torch.float16 if X.is_cuda else torch.float32)  # [DELTA_SYNTH_PATCH] cpu fp32 guard
     
     # Perform the NS iterations
     if X.size(-2) < X.size(-1):
@@ -66,7 +66,7 @@ def gram_newton_schulz(G: Tensor, steps: int) -> Tensor:
     should_transpose = X.size(-2) > X.size(-1)
     if should_transpose:
         X = X.mT
-    X = X.to(torch.float16)
+    X = X.to(torch.float16 if X.is_cuda else torch.float32)  # [DELTA_SYNTH_PATCH] cpu fp32 guard
 
     a, b, c = (3.4445, -4.7750,  2.0315)
 

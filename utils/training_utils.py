@@ -410,7 +410,7 @@ def get_strategy(
     from lightning.pytorch.utilities.rank_zero import rank_zero_warn
     class _DsAcceleratorConnector(accelerator_connector._AcceleratorConnector):
         def __init__(self) -> None:
-            accelerator_connector._register_external_accelerators_and_strategies()
+            getattr(accelerator_connector, '_register_external_accelerators_and_strategies', lambda: None)()
             self._registered_strategies = StrategyRegistry.available_strategies()
             self._accelerator_types = AcceleratorRegistry.available_accelerators()
             self._parallel_devices = []

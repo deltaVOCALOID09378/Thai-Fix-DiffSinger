@@ -21,8 +21,7 @@ sys.path.insert(0, str(root_dir))
 
 import numpy as np
 import torch
-import tqdm
-
+        
 from inference.ds_acoustic import DiffSingerAcousticInfer
 from utils.infer_utils import cross_fade, save_wav
 from utils.hparams import set_hparams, hparams

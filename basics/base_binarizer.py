@@ -26,6 +26,7 @@ from utils.indexed_datasets import IndexedDatasetBuilder
 from utils.multiprocess_utils import chunked_multiprocess_run
 from utils.phoneme_utils import load_phoneme_dictionary
 from utils.plot import distribution_to_figure
+from utils.hybrid_engine import HybridAugmentExecutor
 
 class BinarizationError(Exception):
     pass
@@ -272,7 +273,7 @@ class BaseBinarizer:
 
         aug_map = self.arrange_data_augmentation(self.meta_data_iterator(prefix)) if apply_augmentation else {}
 
-        def postprocess(_item):
+        def _record_item(_item, is_aug=False):
             nonlocal total_sec, total_raw_sec, extra_info, max_no
             if _item is None:
                 return
@@ -288,24 +289,32 @@ class BaseBinarizer:
             extra_info['spk_ids'][item_no] = _item['spk_id']
             extra_info['spk_names'][item_no] = _item['spk_name']
             extra_info['lengths'][item_no] = _item['length']
-            total_raw_sec[_item['spk_name']] += _item['seconds']
+            if not is_aug:
+                total_raw_sec[_item['spk_name']] += _item['seconds']
             total_sec[_item['spk_name']] += _item['seconds']
 
-            for task in aug_map.get(_item['name'], []):
-                aug_item = task['func'](_item, **task['kwargs'])
-                aug_item_no = builder.add_item(aug_item)
-                max_no = max(max_no, aug_item_no)
-                for k, v in aug_item.items():
-                    if isinstance(v, np.ndarray):
-                        if k not in extra_info:
-                            extra_info[k] = {}
-                        extra_info[k][aug_item_no] = v.shape[0]
-                extra_info['names'][aug_item_no] = aug_item['name'].split(':', 1)[-1]
-                extra_info['ph_texts'][aug_item_no] = aug_item['ph_text']
-                extra_info['spk_ids'][aug_item_no] = aug_item['spk_id']
-                extra_info['spk_names'][aug_item_no] = aug_item['spk_name']
-                extra_info['lengths'][aug_item_no] = aug_item['length']
-                total_sec[aug_item['spk_name']] += aug_item['seconds']
+        use_hybrid_aug = bool(hparams.get('hybrid_cpu_gpu', True)) and bool(aug_map)
+        aug_executor = HybridAugmentExecutor() if use_hybrid_aug else None
+
+        def postprocess(_item):
+            if _item is None:
+                return
+            _record_item(_item, is_aug=False)
+
+            tasks = aug_map.get(_item['name'], [])
+            if not tasks:
+                return
+
+            if aug_executor is not None:
+                # Submit CPU augmentation tasks asynchronously while GPU processes next item
+                for task in tasks:
+                    ready_aug = aug_executor.submit(task['func'], _item, **task['kwargs'])
+                    if ready_aug is not None:
+                        _record_item(ready_aug, is_aug=True)
+            else:
+                for task in tasks:
+                    aug_item = task['func'](_item, **task['kwargs'])
+                    _record_item(aug_item, is_aug=True)
 
         try:
             if num_workers > 0:
@@ -318,6 +327,11 @@ class BaseBinarizer:
                 for a in tqdm(args):
                     item = self.process_item(*a)
                     postprocess(item)
+
+            if aug_executor is not None:
+                for ready_aug in aug_executor.drain_all():
+                    _record_item(ready_aug, is_aug=True)
+
             for k in extra_info:
                 assert set(extra_info[k]) == set(range(max_no + 1)), f'Item numbering is not consecutive.'
                 extra_info[k] = list(map(lambda x: x[1], sorted(extra_info[k].items(), key=lambda x: x[0])))
@@ -325,6 +339,8 @@ class BaseBinarizer:
             builder.finalize()
             raise
         finally:
+            if aug_executor is not None:
+                aug_executor.shutdown()
             gc.collect()
 
         builder.finalize()

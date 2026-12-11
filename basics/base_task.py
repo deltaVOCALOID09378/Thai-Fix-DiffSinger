@@ -24,6 +24,7 @@ from utils.training_utils import (
     get_latest_checkpoint_path, get_strategy
 )
 from utils.phoneme_utils import load_phoneme_dictionary
+from utils.hybrid_engine import move_batch_async, build_hybrid_callback
 
 torch.multiprocessing.set_sharing_strategy(os.getenv('TORCH_SHARE_STRATEGY', 'file_system'))
 
@@ -340,14 +341,19 @@ class BaseTask(pl.LightningModule):
             shuffle_batch=True,
             probe_and_cap_max_frames=True
         )
+        num_workers = int(hparams.get('ds_workers', 0) or 0)
+        dl_kwargs = dict(
+            num_workers=num_workers,
+            pin_memory=torch.cuda.is_available(),
+        )
+        if num_workers > 0:
+            dl_kwargs['prefetch_factor'] = hparams.get('dataloader_prefetch_factor', 2)
+            dl_kwargs['persistent_workers'] = True
         return torch.utils.data.DataLoader(
             self.train_dataset,
             collate_fn=self.train_dataset.collater,
             batch_sampler=self.training_sampler,
-            num_workers=hparams['ds_workers'],
-            prefetch_factor=hparams['dataloader_prefetch_factor'],
-            pin_memory=True,
-            persistent_workers=True
+            **dl_kwargs
         )
 
     def val_dataloader(self):
@@ -362,13 +368,19 @@ class BaseTask(pl.LightningModule):
             disallow_empty_batch=False,
             pad_batch_assignment=False
         )
+        num_workers = int(hparams.get('ds_workers', 0) or 0)
+        dl_kwargs = dict(
+            num_workers=num_workers,
+            pin_memory=torch.cuda.is_available(),
+        )
+        if num_workers > 0:
+            dl_kwargs['prefetch_factor'] = hparams.get('dataloader_prefetch_factor', 2)
+            dl_kwargs['persistent_workers'] = True
         return torch.utils.data.DataLoader(
             self.valid_dataset,
             collate_fn=self.valid_dataset.collater,
             batch_sampler=sampler,
-            num_workers=hparams['ds_workers'],
-            prefetch_factor=hparams['dataloader_prefetch_factor'],
-            persistent_workers=True
+            **dl_kwargs
         )
 
     def test_dataloader(self):
@@ -383,6 +395,11 @@ class BaseTask(pl.LightningModule):
     def on_test_end(self):
         return self.on_validation_end()
 
+    def transfer_batch_to_device(self, batch, device, dataloader_idx):
+        if hparams.get('hybrid_cpu_gpu', True) and isinstance(device, torch.device) and device.type == 'cuda':
+            return move_batch_async(batch, device)
+        return super().transfer_batch_to_device(batch, device, dataloader_idx)
+
     ###########
     # Running configuration
     ###########
@@ -396,6 +413,26 @@ class BaseTask(pl.LightningModule):
         #     print("load success-------------------------------------------------------------------")
 
         work_dir = pathlib.Path(hparams['work_dir'])
+        callbacks = [
+            DsModelCheckpoint(
+                dirpath=work_dir,
+                filename='model_ckpt_steps_{step}',
+                auto_insert_metric_name=False,
+                monitor='step',
+                mode='max',
+                save_last=False,
+                # every_n_train_steps=hparams['val_check_interval'],
+                save_top_k=hparams['num_ckpt_keep'],
+                permanent_ckpt_start=hparams['permanent_ckpt_start'],
+                permanent_ckpt_interval=hparams['permanent_ckpt_interval'],
+                verbose=True
+            ),
+            # LearningRateMonitor(logging_interval='step'),
+            DsTQDMProgressBar(),
+        ]
+        if hparams.get('hybrid_cpu_gpu', True):
+            callbacks.append(build_hybrid_callback())
+
         trainer = pl.Trainer(
             accelerator=hparams['pl_trainer_accelerator'],
             devices=hparams['pl_trainer_devices'],
@@ -408,23 +445,7 @@ class BaseTask(pl.LightningModule):
                 hparams['pl_trainer_precision'],
             ),
             precision=hparams['pl_trainer_precision'],
-            callbacks=[
-                DsModelCheckpoint(
-                    dirpath=work_dir,
-                    filename='model_ckpt_steps_{step}',
-                    auto_insert_metric_name=False,
-                    monitor='step',
-                    mode='max',
-                    save_last=False,
-                    # every_n_train_steps=hparams['val_check_interval'],
-                    save_top_k=hparams['num_ckpt_keep'],
-                    permanent_ckpt_start=hparams['permanent_ckpt_start'],
-                    permanent_ckpt_interval=hparams['permanent_ckpt_interval'],
-                    verbose=True
-                ),
-                # LearningRateMonitor(logging_interval='step'),
-                DsTQDMProgressBar(),
-            ],
+            callbacks=callbacks,
             logger=DsTensorBoardLogger(
                 save_dir=str(work_dir),
                 name='lightning_logs',

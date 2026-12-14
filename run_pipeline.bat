@@ -36,8 +36,14 @@ if not "%CONFIG_PATH_INP%"=="" set "CONFIG_PATH=%CONFIG_PATH_INP%"
 :: DELTA SYNTH Standard Python Path Locator
 :: ------------------------------------------
 set PYTHON_PATH=runtime\python.exe
-if not exist "%PYTHON_PATH%" (
+if not exist "%PYTHON_PATH%" if exist ".venv\Scripts\python.exe" (
+    set PYTHON_PATH=.venv\Scripts\python.exe
+)
+if not exist "%PYTHON_PATH%" if exist "A:\RVC1006AMD_Intel1\runtime\python.exe" (
     set PYTHON_PATH=A:\RVC1006AMD_Intel1\runtime\python.exe
+)
+if not exist "%PYTHON_PATH%" (
+    set PYTHON_PATH=python
 )
 
 echo.

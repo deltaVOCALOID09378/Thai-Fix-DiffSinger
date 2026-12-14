@@ -22,11 +22,39 @@ sys.path.insert(0, str(root_dir))
 
 from utils.hparams import set_hparams, hparams
 
+import subprocess
+
 def log_bilingual(th, en):
     """แสดงผลข้อความ 2 ภาษาตามกฎของ DELTA SYNTH"""
     print(f"[TH] {th}\n[EN] {en}", flush=True)
 
+def _ensure_required_modules():
+    """ตรวจสอบและติดตั้งโมดูลสำคัญ (เช่น h5py) อัตโนมัติหากยังไม่มีใน Python ที่ใช้งานอยู่"""
+    for mod_name, pip_name in [("h5py", "h5py")]:
+        try:
+            importlib.import_module(mod_name)
+        except ModuleNotFoundError:
+            log_bilingual(
+                f"ไม่พบไลบรารี '{mod_name}' ในสภาพแวดล้อม Python ปัจจุบัน ({sys.executable}) กำลังติดตั้งให้อัตโนมัติ...",
+                f"Missing '{mod_name}' in current Python environment ({sys.executable}). Auto-installing..."
+            )
+            try:
+                subprocess.check_call([sys.executable, "-m", "pip", "install", pip_name])
+                importlib.invalidate_caches()
+                importlib.import_module(mod_name)
+                log_bilingual(
+                    f"ติดตั้ง '{mod_name}' สำเร็จแล้ว! กำลังดำเนินการ Binarize ต่อ...",
+                    f"Successfully installed '{mod_name}'! Continuing binarization..."
+                )
+            except Exception as install_err:
+                log_bilingual(
+                    f"ติดตั้ง '{mod_name}' อัตโนมัติไม่สำเร็จ ({install_err}) กรุณารันคำสั่ง: \"{sys.executable}\" -m pip install {pip_name}",
+                    f"Auto-install of '{mod_name}' failed ({install_err}). Please run: \"{sys.executable}\" -m pip install {pip_name}"
+                )
+                sys.exit(1)
+
 def binarize():
+    _ensure_required_modules()
     # ดักจับคำสั่ง --reset เพื่อล้างข้อมูลเก่า
     is_reset = False
     if '--reset' in sys.argv:

@@ -80,6 +80,9 @@ pl_trainer_strategy:
   process_group_backend: nccl
   find_unused_parameters: false
 nccl_p2p: true
+hybrid_cpu_gpu: true
+hybrid_auto_tune: true
+hybrid_cpu_fallback_on_oom: true
 
 ###########
 # finetune

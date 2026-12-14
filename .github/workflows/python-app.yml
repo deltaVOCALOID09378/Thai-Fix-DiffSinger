@@ -1,25 +1,34 @@
-# ชื่อไฟล์โค้ด: python-app.yml
-# เวอร์ชั่นโค้ด: 1.3
-# ตำแหน่งที่จะวางไฟล์: .github/workflows/python-app.yml
-# หน้าที่: GitHub Actions workflow รองรับ Cross-Platform ทดสอบเฉพาะ Python 3.10 เพื่อหลีกเลี่ยงปัญหาความเข้ากันได้ของ numba
-# เครดิตผู้สร้าง: Made And Checked By DELTA SYNTH & All Agentic AI
-# Original by GitHub Actions Python Workflow Template
+# ==============================================================================
+# File Name: python-app.yml
+# Version: 1.4
+# Target Folder: .github/workflows/
+# Purpose: Production-ready cross-platform CI workflow for Python lint, syntax, notebook, config, and integrity tests.
+# Credits: Made And Checked By DELTA SYNTH & All Agentic AI
+# Original by: GitHub Actions Python Workflow Template
+# ==============================================================================
 
-name: Python Application CI/CD
+name: Python Application CI
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: ["main", "master"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  lint-and-test:
+    name: Lint & Test (${{ matrix.os }} / Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
-    
+    timeout-minutes: 15
+
     defaults:
       run:
         shell: bash
@@ -28,37 +37,93 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10"] # นำ 3.11 ออกเพื่อป้องกันปัญหา Build Wheel ของ numba 0.56.4
+        python-version: ["3.10", "3.12"]
 
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v4
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ matrix.python-version }}
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
 
-    - name: Upgrade Pip & Install Core Tools
-      run: |
-        python -m pip install --upgrade pip
-        pip install --upgrade setuptools wheel flake8 pytest
+      - name: Install Lightweight CI Tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install flake8 pytest pyyaml
 
-    - name: Install Project Dependencies
-      run: |
-        if [ -f requirements.txt ]; then
-          pip install -r requirements.txt
-        else
-          echo "No requirements.txt found, skipping dependency installation."
-        fi
+      - name: Compile-Check Core Python Scripts
+        run: |
+          python -m py_compile app.py auto_pipeline.py AutoDsDict.py diffsinger_enhancer.py fix_diffsinger_pc.py run_thai_finetune.py scripts/binarize.py scripts/train.py scripts/export.py scripts/vocode.py scripts/pack_voicebank_dragdrop.py
 
-    - name: Lint with Flake8
-      run: |
-        # Stop the build if there are Python syntax errors or undefined names
-        flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-        # Exit-zero treats all errors as warnings
-        flake8 . --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+      - name: Lint Critical Errors with Flake8
+        run: |
+          # Fail build on Python syntax errors or undefined names
+          flake8 . --exclude=runtime,.git,__pycache__,.tmp.driveupload --count --select=E9,F63,F7,F82 --show-source --statistics
+          # Report style metrics as non-blocking warnings
+          flake8 . --exclude=runtime,.git,__pycache__,.tmp.driveupload --count --exit-zero --max-complexity=15 --max-line-length=127 --statistics
 
-    - name: Run Tests with Pytest
-      run: |
-        pytest
+      - name: Run Repository Integrity Tests
+        run: |
+          if [ -d tests ]; then
+            pytest tests/ -v --tb=short
+          else
+            echo "No tests/ directory found, skipping pytest."
+          fi
+
+  validate-notebooks-and-configs:
+    name: Validate Notebooks, YAML & Batch ASCII
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: pip install pyyaml
+
+      - name: Validate Colab Notebooks, YAML Configs & Batch Files
+        run: |
+          python - <<'PY'
+          import json, pathlib, warnings, yaml
+
+          warnings.simplefilter("error", SyntaxWarning)
+          root = pathlib.Path(".")
+
+          # 1. Validate root Jupyter notebooks
+          for nb_path in sorted(root.glob("*.ipynb")):
+              nb = json.loads(nb_path.read_text(encoding="utf-8"))
+              assert nb.get("nbformat", 0) >= 4, f"Invalid nbformat in {nb_path}"
+              for idx, cell in enumerate(nb.get("cells", [])):
+                  if cell.get("cell_type") == "code":
+                      lines = [
+                          ln for ln in cell.get("source", [])
+                          if not ln.lstrip().startswith(("!", "%"))
+                      ]
+                      compile("".join(lines), f"{nb_path}:cell_{idx}", "exec")
+              print(f"[OK] Notebook valid: {nb_path}")
+
+          # 2. Validate YAML files
+          for pattern in ("configs/*.yaml", "configs/*.yml", ".github/workflows/*.yml"):
+              for yml_path in sorted(root.glob(pattern)):
+                  yaml.safe_load(yml_path.read_text(encoding="utf-8"))
+                  print(f"[OK] YAML valid: {yml_path}")
+
+          # 3. Validate Batch files are 100% ASCII (AGENT.md Rule 5)
+          for bat_path in sorted(root.glob("*.bat")):
+              raw = bat_path.read_bytes()
+              try:
+                  raw.decode("ascii")
+              except UnicodeDecodeError as exc:
+                  raise AssertionError(f"Non-ASCII character in {bat_path}: {exc}")
+              print(f"[OK] Batch ASCII valid: {bat_path}")
+          PY

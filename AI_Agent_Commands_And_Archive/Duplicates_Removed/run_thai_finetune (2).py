@@ -1,0 +1,153 @@
+# -*- coding: utf-8 -*-
+# ==============================================================================
+# File Name: run_thai_finetune.py
+# Version: 1.0
+# Target Folder: root/
+# Purpose: Automated 1-Click Fine-Tuning Pipeline (Binarize -> Train Acoustic & Variance)
+#          for *_spk-dropped.ckpt using acoustic_thai_finetune.yaml & variance_thai_finetune.yaml
+# Credits: Made And Checked By DELTA SYNTH & All Agentic AI
+# Original by: DELTA SYNTH
+# ==============================================================================
+
+import os
+import sys
+import csv
+import yaml
+import random
+import subprocess
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).parent.resolve()
+CONFIGS_DIR = ROOT_DIR / "configs"
+DATA_DIR = ROOT_DIR / "data" / "thai_singer"
+PRETRAIN_DIR = ROOT_DIR / "checkpoints" / "pretrain"
+
+ACO_CFG = CONFIGS_DIR / "acoustic_thai_finetune.yaml"
+VAR_CFG = CONFIGS_DIR / "variance_thai_finetune.yaml"
+ACO_CKPT = PRETRAIN_DIR / "acoustic_pretrain_spk-dropped.ckpt"
+VAR_CKPT = PRETRAIN_DIR / "variance_pretrain_spk-dropped.ckpt"
+
+
+def log_bi(th: str, en: str) -> None:
+    print(f"[TH] {th}\n[EN] {en}", flush=True)
+
+
+def auto_sync_test_prefixes(cfg_path: Path, dataset_root: Path) -> bool:
+    if not cfg_path.exists():
+        log_bi(f"ไม่พบไฟล์ Config: {cfg_path}", f"Config file not found: {cfg_path}")
+        return False
+
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+
+    datasets = cfg.get("datasets", [])
+    if not datasets:
+        log_bi("ไม่พบรายการ datasets ในไฟล์ Config", "No datasets defined in config.")
+        return False
+
+    updated = False
+    for ds in datasets:
+        raw_dir = Path(ds.get("raw_data_dir", ""))
+        if not raw_dir.is_absolute():
+            raw_dir = ROOT_DIR / raw_dir
+        trns_path = raw_dir / "transcriptions.csv"
+        if not trns_path.exists():
+            log_bi(
+                f"ไม่พบไฟล์ transcriptions.csv ที่: {trns_path}",
+                f"transcriptions.csv not found at: {trns_path}",
+            )
+            return False
+
+        prefixes = []
+        with open(trns_path, "r", encoding="utf-8", newline="") as cf:
+            reader = csv.reader(cf)
+            next(reader, None)
+            for row in reader:
+                if row and row[0].strip():
+                    prefixes.append(row[0].strip())
+
+        if not prefixes:
+            log_bi(
+                f"ไฟล์ transcriptions.csv ว่างเปล่า: {trns_path}",
+                f"transcriptions.csv is empty: {trns_path}",
+            )
+            return False
+
+        sample_k = min(3, len(prefixes))
+        ds["test_prefixes"] = random.sample(prefixes, sample_k)
+        updated = True
+
+    if updated:
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            yaml.dump(cfg, f, allow_unicode=True, default_flow_style=False, sort_keys=False)
+        log_bi(
+            f"อัปเดต test_prefixes อัตโนมัติใน {cfg_path.name} เรียบร้อย",
+            f"Auto-updated test_prefixes in {cfg_path.name}.",
+        )
+    return True
+
+
+def run_step(cmd: list, step_label: str) -> bool:
+    log_bi(f"กำลังเริ่มขั้นตอน: {step_label}", f"Starting step: {step_label}")
+    print(f"  CMD: {' '.join(cmd)}", flush=True)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT_DIR)
+    env["PYTHONUTF8"] = "1"
+    proc = subprocess.run(cmd, cwd=str(ROOT_DIR), env=env)
+    if proc.returncode != 0:
+        log_bi(
+            f"ขั้นตอน '{step_label}' ล้มเหลว (Exit Code: {proc.returncode})",
+            f"Step '{step_label}' failed (Exit Code: {proc.returncode})",
+        )
+        return False
+    log_bi(f"ขั้นตอน '{step_label}' เสร็จสมบูรณ์!", f"Step '{step_label}' completed!")
+    return True
+
+
+def main() -> int:
+    os.chdir(ROOT_DIR)
+    PRETRAIN_DIR.mkdir(parents=True, exist_ok=True)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+    missing = []
+    if not ACO_CKPT.exists():
+        missing.append(str(ACO_CKPT))
+    if not VAR_CKPT.exists():
+        missing.append(str(VAR_CKPT))
+    if missing:
+        log_bi(
+            "ไม่พบไฟล์โมเดล *_spk-dropped.ckpt กรุณานำไฟล์มาวางที่:\n  - " + "\n  - ".join(missing),
+            "Missing *_spk-dropped.ckpt files. Please place them at:\n  - " + "\n  - ".join(missing),
+        )
+        return 1
+
+    if not auto_sync_test_prefixes(ACO_CFG, DATA_DIR) or not auto_sync_test_prefixes(VAR_CFG, DATA_DIR):
+        log_bi(
+            "กรุณานำชุดข้อมูลเสียงภาษาไทย (wavs/ และ transcriptions.csv) มาวางใน data/thai_singer/speaker_01 ก่อนเริ่มเทรน",
+            "Please place your Thai dataset (wavs/ and transcriptions.csv) in data/thai_singer/speaker_01 before training.",
+        )
+        return 1
+
+    py = sys.executable
+
+    # 1. Binarize & Train Acoustic
+    if not run_step([py, "scripts/binarize.py", "--config", str(ACO_CFG), "--reset"], "Binarize Acoustic"):
+        return 1
+    if not run_step([py, "scripts/train.py", "--config", str(ACO_CFG), "--exp_name", "thai_singer_acoustic", "--reset"], "Fine-tune Acoustic"):
+        return 1
+
+    # 2. Binarize & Train Variance
+    if not run_step([py, "scripts/binarize.py", "--config", str(VAR_CFG), "--reset"], "Binarize Variance"):
+        return 1
+    if not run_step([py, "scripts/train.py", "--config", str(VAR_CFG), "--exp_name", "thai_singer_variance", "--reset"], "Fine-tune Variance"):
+        return 1
+
+    log_bi(
+        "การ Fine-tune ทั้ง Acoustic และ Variance เสร็จสมบูรณ์! คุณสามารถส่งออก ONNX ได้ในขั้นตอนถัดไป",
+        "Acoustic & Variance fine-tuning completed! You can now export ONNX models.",
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

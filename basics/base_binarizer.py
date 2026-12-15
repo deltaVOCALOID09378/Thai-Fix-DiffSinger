@@ -336,6 +336,8 @@ class BaseBinarizer:
                 assert set(extra_info[k]) == set(range(max_no + 1)), f'Item numbering is not consecutive.'
                 extra_info[k] = list(map(lambda x: x[1], sorted(extra_info[k].items(), key=lambda x: x[0])))
         finally:
+            if aug_executor is not None:
+                aug_executor.shutdown()
             builder.finalize()
             gc.collect()
 

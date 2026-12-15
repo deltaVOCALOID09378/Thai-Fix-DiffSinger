@@ -2,7 +2,7 @@
 # ==============================================================================
 # 1. วัน/เดือน/ปี (Date)       : 02/11/2569 (02 November 2026)
 # 2. ชื่อไฟล์ที่ทำ (File Name)   : app.py
-# 3. ลำดับเวอร์ชัน (Version)   : 1.2 (DELTA SYNTH Corporate UI & VRAM Guard Edition)
+# 3. ลำดับเวอร์ชัน (Version)   : 1.3 (DELTA SYNTH Corporate UI, VRAM Guard & WCAG A11y Edition)
 # 4. เครดิตผู้สร้าง (Credit)    : Made And Checked By DELTA SYNTH & All Code Agentic AI Engine
 #                              Original by OpenVPI DiffSinger
 # 5. ตำแหน่งที่จัดวางไฟล์ (Path) : app.py
@@ -85,7 +85,7 @@ CUSTOM_CSS = """
     margin: 0 0 6px 0;
 }
 .app-header p {
-    color: #b8b8cc;
+    color: #D4D4E0;
     font-size: 1.05em;
     margin: 0;
 }
@@ -133,6 +133,19 @@ CUSTOM_CSS = """
     border: none !important;
     color: #FFFFFF !important;
 }
+
+/* ── Accessibility (WCAG AA/AAA Focus, Tap Targets & Contrast) ── */
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+    outline: 3px solid #FF8844 !important;
+    outline-offset: 2px !important;
+}
+button, .gr-button, .primary-btn, .danger-btn, .success-btn {
+    min-height: 48px !important;
+    min-width: 48px !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+}
 """
 
 # ═══════════════════════════════════════════════════════════════
@@ -151,10 +164,13 @@ def safe_yaml_dump(data):
     return yaml.dump(data, allow_unicode=True, default_flow_style=False, sort_keys=False)
 
 def get_python_executable():
-    """Get the Python executable, preferring the venv."""
-    venv_python = ROOT_DIR / ".venv" / "Scripts" / "python.exe"
-    if venv_python.exists():
-        return str(venv_python)
+    """Get the Python executable, preferring bundled runtime or venv."""
+    for candidate in (
+        ROOT_DIR / "runtime" / "python.exe",
+        ROOT_DIR / ".venv" / "Scripts" / "python.exe",
+    ):
+        if candidate.is_file():
+            return str(candidate)
     return sys.executable
 
 def clear_vram_safe():
@@ -288,7 +304,7 @@ def detect_system_info():
         info_lines.append(f"📌 PyTorch: {torch.__version__}")
         if torch.cuda.is_available():
             gpu_name = torch.cuda.get_device_name(0)
-            gpu_mem = torch.cuda.get_device_properties(0).total_mem / (1024**3)
+            gpu_mem = torch.cuda.get_device_properties(0).total_memory / (1024**3)
             info_lines.append(f"✅ CUDA: {torch.version.cuda}")
             info_lines.append(f"✅ GPU: {gpu_name} ({gpu_mem:.1f} GB VRAM)")
         else:
@@ -316,7 +332,7 @@ def auto_detect_training_settings():
     if has_cuda:
         try:
             import torch
-            gpu_mem = torch.cuda.get_device_properties(0).total_mem / (1024**3)
+            gpu_mem = torch.cuda.get_device_properties(0).total_memory / (1024**3)
         except Exception:
             gpu_mem = 4.0
         settings["Accelerator (ตัวเร่ง)"] = "auto (CUDA GPU)"
@@ -463,38 +479,192 @@ def save_transcriptions(project_name, csv_text):
 # ═══════════════════════════════════════════════════════════════
 #  TAB 3: CONFIG GENERATOR
 # ═══════════════════════════════════════════════════════════════
+def _get_config_path(project_name, model_type):
+    mode = "variance" if str(model_type).lower().startswith("var") else "acoustic"
+    return DATA_DIR / project_name / f"config_{mode}.yaml", mode
+
+
 def generate_config(project_name, model_type, max_updates, finetune_enabled, finetune_ckpt_path):
-    return log_msg("[TH] สร้าง Config อัตโนมัติสำเร็จ / [EN] Auto-generated config successfully", "OK"), "dummy_yaml_content: True"
+    if not project_name:
+        return log_msg("[TH] กรุณาเลือกโปรเจกต์ก่อน / [EN] Please select a project first", "ERROR"), ""
+
+    proj_dir = DATA_DIR / project_name
+    if not proj_dir.exists():
+        return log_msg(f"[TH] ไม่พบโฟลเดอร์โปรเจกต์: {proj_dir} / [EN] Project folder not found", "ERROR"), ""
+
+    cfg_path, mode = _get_config_path(project_name, model_type)
+    meta_path = proj_dir / "project_meta.json"
+    meta = {}
+    if meta_path.exists():
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                meta = json.load(f) or {}
+        except Exception:
+            meta = {}
+
+    speaker_name = meta.get("speaker_name") or project_name
+    speaker_id = int(meta.get("speaker_id", 0) or 0)
+    language = meta.get("language") or "Custom-Language"
+
+    custom_dict = proj_dir / "custom_dictionary.txt"
+    dict_rel = f"data/{project_name}/custom_dictionary.txt" if custom_dict.exists() else "dictionaries/thai_dict.txt"
+
+    test_prefixes = []
+    trns_path = proj_dir / "raw" / "transcriptions.csv"
+    if trns_path.exists():
+        try:
+            with open(trns_path, "r", encoding="utf-8", newline="") as f:
+                reader = csv.reader(f)
+                next(reader, None)
+                for row in reader:
+                    if row and row[0].strip():
+                        test_prefixes.append(row[0].strip())
+                        if len(test_prefixes) >= 3:
+                            break
+        except Exception:
+            pass
+
+    try:
+        import torch
+        has_cuda = torch.cuda.is_available()
+    except Exception:
+        has_cuda = False
+
+    cfg = {
+        "base_config": [f"configs/{mode}.yaml"],
+        "dictionaries": {language: dict_rel},
+        "extra_phonemes": [],
+        "merged_phoneme_groups": [],
+        "datasets": [{
+            "raw_data_dir": f"data/{project_name}/raw",
+            "speaker": speaker_name,
+            "spk_id": speaker_id,
+            "language": language,
+            "test_prefixes": test_prefixes or ["test"],
+        }],
+        "binary_data_dir": f"data/{project_name}/binary",
+        "binarization_args": {"num_workers": 2, "shuffle": True},
+        "pe": "rmvpe",
+        "pe_ckpt": "checkpoints/rmvpe/model.pt",
+        "hnsep": "vr",
+        "hnsep_ckpt": "checkpoints/vr/model.pt",
+        "diffusion_type": "reflow",
+        "max_batch_frames": 32000 if has_cuda else 16000,
+        "max_batch_size": 24 if has_cuda else 8,
+        "max_updates": int(max_updates) if max_updates else 160000,
+        "val_check_interval": 2000,
+        "num_ckpt_keep": 5,
+        "pl_trainer_devices": "auto",
+        "pl_trainer_accelerator": "auto" if has_cuda else "cpu",
+        "pl_trainer_precision": "16-mixed" if has_cuda else "32-true",
+        "finetune_enabled": bool(finetune_enabled),
+        "finetune_ckpt_path": finetune_ckpt_path.strip() if finetune_ckpt_path and finetune_ckpt_path.strip() else None,
+    }
+    if mode == "variance":
+        cfg.update({
+            "predict_dur": True,
+            "predict_pitch": True,
+            "predict_energy": False,
+            "predict_breathiness": False,
+        })
+
+    yaml_text = safe_yaml_dump(cfg)
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        f.write(yaml_text)
+
+    return log_msg(f"[TH] สร้างและบันทึก Config ที่ {cfg_path.name} สำเร็จ / [EN] Saved {cfg_path.name}", "OK"), yaml_text
+
 
 def save_config(project_name, model_type, yaml_text):
-    return log_msg("[TH] บันทึก Config สำเร็จ / [EN] Config saved", "OK")
+    if not project_name:
+        return log_msg("[TH] กรุณาเลือกโปรเจกต์ก่อน / [EN] Please select a project first", "ERROR")
+    cfg_path, _ = _get_config_path(project_name, model_type)
+    try:
+        yaml.safe_load(yaml_text)
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            f.write(yaml_text)
+        return log_msg(f"[TH] บันทึก Config ที่ {cfg_path.name} สำเร็จ / [EN] Saved {cfg_path.name}", "OK")
+    except Exception as e:
+        return log_msg(f"[TH] YAML ไม่ถูกต้อง / [EN] Invalid YAML: {e}", "ERROR")
 
 # ═══════════════════════════════════════════════════════════════
 #  TAB 4: PREPROCESSING
 # ═══════════════════════════════════════════════════════════════
 def run_binarize(project_name, model_type):
-    yield log_msg("[TH] กำลังเริ่ม Binarization / [EN] Starting binarization...", "RUN")
-    yield "Done."
+    if not project_name:
+        yield log_msg("[TH] กรุณาเลือกโปรเจกต์ก่อน / [EN] Please select a project first", "ERROR")
+        return
+    cfg_path, mode = _get_config_path(project_name, model_type)
+    if not cfg_path.exists():
+        yield log_msg(f"[TH] ไม่พบไฟล์ {cfg_path.name} กรุณากด 'สร้างการตั้งค่าอัตโนมัติ' ในแท็บ Config ก่อน / [EN] Config not found: {cfg_path}", "ERROR")
+        return
+    cmd = [get_python_executable(), str(SCRIPTS_DIR / "binarize.py"), "--config", str(cfg_path), "--reset"]
+    yield from run_subprocess_streaming(cmd)
 
 # ═══════════════════════════════════════════════════════════════
 #  TAB 5: TRAINING
 # ═══════════════════════════════════════════════════════════════
 def run_training(project_name, model_type, exp_name, resume):
-    yield log_msg("[TH] กำลังเริ่มการฝึกสอนโมเดล / [EN] Starting training...", "RUN")
-    yield "Done."
+    if not project_name:
+        yield log_msg("[TH] กรุณาเลือกโปรเจกต์ก่อน / [EN] Please select a project first", "ERROR")
+        return
+    cfg_path, mode = _get_config_path(project_name, model_type)
+    if not cfg_path.exists():
+        yield log_msg(f"[TH] ไม่พบไฟล์ {cfg_path.name} กรุณาสร้าง Config ก่อนเริ่มเทรน / [EN] Config not found: {cfg_path}", "ERROR")
+        return
+    exp_name = (exp_name or "").strip() or f"{project_name}_{mode}"
+    cmd = [get_python_executable(), str(SCRIPTS_DIR / "train.py"), "--config", str(cfg_path), "--exp_name", exp_name]
+    if not resume:
+        cmd.append("--reset")
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            cmd.extend(["--hparams", "pl_trainer_accelerator=cpu,pl_trainer_precision=32-true"])
+    except Exception:
+        cmd.extend(["--hparams", "pl_trainer_accelerator=cpu,pl_trainer_precision=32-true"])
+    yield from run_subprocess_streaming(cmd)
+
 
 def list_checkpoints(exp_name):
-    return "[TH] ไม่มี Checkpoint / [EN] No checkpoints found"
+    if not exp_name:
+        return "[TH] ยังไม่ได้เลือก Experiment / [EN] No experiment selected"
+    exp_dir = CHECKPOINTS_DIR / exp_name
+    if not exp_dir.exists():
+        return "[TH] ไม่พบโฟลเดอร์ Experiment / [EN] Experiment folder not found"
+    ckpts = sorted(exp_dir.glob("*.ckpt"))
+    if not ckpts:
+        return "[TH] ไม่มี Checkpoint / [EN] No checkpoints found"
+    return "\n".join(c.name for c in ckpts)
+
 
 def list_all_experiments():
-    return ["my_model"]
+    exps = []
+    if CHECKPOINTS_DIR.exists():
+        for cfg in sorted(CHECKPOINTS_DIR.rglob("config.yaml")):
+            rel = cfg.parent.relative_to(CHECKPOINTS_DIR).as_posix()
+            if rel != "." and rel not in exps:
+                exps.append(rel)
+    return exps or ["my_model"]
 
 # ═══════════════════════════════════════════════════════════════
 #  TAB 6: EXPORT
 # ═══════════════════════════════════════════════════════════════
 def run_export(project_name, exp_name, export_type, ckpt_step):
-    yield log_msg("[TH] กำลังส่งออกโมเดล / [EN] Exporting ONNX...", "RUN")
-    yield "Done."
+    if not exp_name:
+        yield log_msg("[TH] กรุณาเลือก Experiment ก่อน / [EN] Please select an experiment", "ERROR")
+        return
+    out_dir = (DATA_DIR / project_name / "export") if project_name else (ROOT_DIR / "artifacts" / exp_name)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if "Variance" in str(export_type):
+        subcmd = "variance"
+    elif "Vocoder" in str(export_type):
+        subcmd = "nsf-hifigan"
+    else:
+        subcmd = "acoustic"
+    cmd = [get_python_executable(), str(SCRIPTS_DIR / "export.py"), subcmd, "--exp", exp_name, "--out", str(out_dir)]
+    if ckpt_step and str(ckpt_step).strip().isdigit():
+        cmd.extend(["--ckpt", str(ckpt_step).strip()])
+    yield from run_subprocess_streaming(cmd)
 
 def package_for_openutau(project_name, exp_name, voicebank_name, author, description, version, web_link):
     return log_msg("[TH] สร้างชุดคลังเสียงสำเร็จ / [EN] Voicebank package created", "OK")
@@ -505,10 +675,10 @@ def package_for_openutau(project_name, exp_name, voicebank_name, author, descrip
 def build_ui():
     with gr.Blocks(css=CUSTOM_CSS, title="DiffSinger Trainer UI (DELTA SYNTH)", analytics_enabled=False) as app:
         gr.HTML("""
-        <div class="app-header">
+        <header class="app-header" role="banner" aria-label="DELTA SYNTH DiffSinger Studio Header">
             <h1>🎵 DiffSinger AI Trainer (DELTA SYNTH Unified)</h1>
             <p>ระบบเทรนคลังเสียง DiffSinger AI อัจฉริยะ — รองรับการทำงานผ่าน CPU (Intel/AMD) & NVIDIA GPU</p>
-        </div>
+        </header>
         """)
 
         with gr.Tabs():

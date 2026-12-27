@@ -55,13 +55,19 @@ def _get_pitch_extractor(pe: str, pe_ckpt: str, device: torch.device) -> BasePE:
     elif pe == 'rmvpe':
         if not pe_ckpt or not os.path.exists(pe_ckpt):
             repo_root = pathlib.Path(__file__).resolve().parent.parent.parent
-            alt_ckpt = repo_root / (pe_ckpt or 'checkpoints/rmvpe/model.pt')
-            if alt_ckpt.exists():
-                pe_ckpt = str(alt_ckpt)
+            project_root = repo_root.parent
+            candidates = [
+                repo_root / (pe_ckpt or 'checkpoints/rmvpe/model.pt'),
+                project_root / 'assets' / 'rmvpe' / 'rmvpe.pt',
+                project_root / 'assets' / 'rmvpe' / 'rmvpe.onnx',
+            ]
+            found = next((c for c in candidates if c.exists()), None)
+            if found is not None:
+                pe_ckpt = str(found)
             else:
                 print(
-                    f"[TH] คำเตือน: ไม่พบโมเดล RMVPE ที่ '{pe_ckpt}' ระบบสลับไปใช้ Parselmouth อัตโนมัติ\\n"
-                    f"[EN] Warning: RMVPE checkpoint '{pe_ckpt}' not found. Falling back to ParselmouthPE.",
+                    f"[TH] คำเตือน: ไม่พบโมเดล RMVPE ที่ '{pe_ckpt}' หรือ assets/rmvpe/ ระบบสลับไปใช้ Parselmouth อัตโนมัติ\\n"
+                    f"[EN] Warning: RMVPE checkpoint '{pe_ckpt}' not found (checked assets/rmvpe/). Falling back to ParselmouthPE.",
                     flush=True,
                 )
                 return ParselmouthPE()

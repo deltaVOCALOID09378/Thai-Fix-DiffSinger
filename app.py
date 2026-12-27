@@ -2,12 +2,14 @@
 # ==============================================================================
 # 1. วัน/เดือน/ปี (Date)       : 02/11/2569 (02 November 2026)
 # 2. ชื่อไฟล์ที่ทำ (File Name)   : app.py
-# 3. ลำดับเวอร์ชัน (Version)   : 1.3 (DELTA SYNTH Corporate UI, VRAM Guard & WCAG A11y Edition)
+# 3. ลำดับเวอร์ชัน (Version)   : 1.4 (DELTA SYNTH Corporate UI, VRAM Guard & WCAG A11y Edition)
 # 4. เครดิตผู้สร้าง (Credit)    : Made And Checked By DELTA SYNTH & All Code Agentic AI Engine
 #                              Original by OpenVPI DiffSinger
 # 5. ตำแหน่งที่จัดวางไฟล์ (Path) : app.py
 # 6. รายละเอียดการแก้ไขงาน    : แปลภาษา UI เป็น Bilingual (TH/EN), เปลี่ยนสีธีมตามมาตรฐาน 
 #                              DELTA SYNTH และเพิ่ม VRAM Safety Protocol อย่างสมบูรณ์
+#                              เพิ่ม app.queue() ก่อน launch() แก้ ValueError "Need to enable queue to use generators"
+#                              เปลี่ยน server_port จาก 7860 เป็น 20320 ตามเอกสาร และลบ scale kwarg ที่ไม่ถูกใช้แล้ว
 # ==============================================================================
 """
 
@@ -690,16 +692,16 @@ def build_ui():
             with gr.Tab("📂 จัดการชุดข้อมูล (Data Manager)"):
                 with gr.Accordion("🆕 สร้างโปรเจกต์ใหม่ (New Project)", open=True):
                     with gr.Row():
-                        new_proj_name = gr.Textbox(label="ชื่อโปรเจกต์ (Project Name)", placeholder="my_voicebank", scale=2)
-                        new_speaker_name = gr.Textbox(label="ชื่อผู้พูด (Speaker Name)", placeholder="Singer01", scale=2)
-                        new_speaker_id = gr.Number(label="หมายเลขผู้พูด (Speaker ID)", value=0, precision=0, scale=1)
+                        new_proj_name = gr.Textbox(label="ชื่อโปรเจกต์ (Project Name)", placeholder="my_voicebank")
+                        new_speaker_name = gr.Textbox(label="ชื่อผู้พูด (Speaker Name)", placeholder="Singer01")
+                        new_speaker_id = gr.Number(label="หมายเลขผู้พูด (Speaker ID)", value=0, precision=0)
                     with gr.Row():
-                        new_language = gr.Dropdown(label="ภาษา (Language)", choices=["Custom-Language", "th", "en", "ja", "zh"], value="Custom-Language", scale=3)
-                        create_proj_btn = gr.Button("✨ สร้างโปรเจกต์ (Create Project)", elem_classes=["success-btn"], scale=1)
+                        new_language = gr.Dropdown(label="ภาษา (Language)", choices=["Custom-Language", "th", "en", "ja", "zh"], value="Custom-Language")
+                        create_proj_btn = gr.Button("✨ สร้างโปรเจกต์ (Create Project)", elem_classes=["success-btn"])
                 data_log = gr.Textbox(label="📋 บันทึกการทำงาน (Log)", lines=3, interactive=False, elem_classes=["log-output"])
                 
                 with gr.Row():
-                    project_selector = gr.Dropdown(label="เลือกโปรเจกต์ (Select Project)", choices=list_existing_projects(), scale=3)
+                    project_selector = gr.Dropdown(label="เลือกโปรเจกต์ (Select Project)", choices=list_existing_projects())
                 
                 with gr.Accordion("🎵 อัปโหลดไฟล์เสียง (Upload Audio)", open=False):
                     audio_upload = gr.File(label="เลือกไฟล์เสียง (Select Audio .wav, .flac)", file_count="multiple")
@@ -756,4 +758,5 @@ def build_ui():
 
 if __name__ == "__main__":
     app = build_ui()
-    app.launch(server_name="0.0.0.0", server_port=7860, quiet=True)
+    app = app.queue()
+    app.launch(server_name="0.0.0.0", server_port=20320, quiet=True)

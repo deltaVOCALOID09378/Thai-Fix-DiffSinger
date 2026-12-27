@@ -1,42 +1,53 @@
+# ==============================================================================
+# 1. Date        : 23/12/2569 BE (23 December 2026 CE)
+# 2. File Name   : acoustic_thai_finetune.yaml
+# 3. Version     : v4.1
+# 4. Target Path : DiffSinger/configs/acoustic_thai_finetune.yaml
+# 5. Credit      : Made And Checked By DELTA SYNTH & All Code Agentic AI Engine
+#                  Original by DELTA SYNTH & OpenVPI DiffSinger
+# 6. Purpose     : Fine-tune acoustic_pretrain_spk-dropped.ckpt for 3-Language
+#                  (th/en/ja) OpenUtau Voicebank
+# ==============================================================================
+
 base_config:
-- configs/base.yaml
+  - configs/base.yaml
+
 task_cls: training.acoustic_task.AcousticTask
+
+# เปิดใช้เฉพาะการ์ดจอ NVIDIA ที่รองรับ Triton; หากใช้ AMD DirectML / ROCm / CPU ให้ตั้งเป็น false
 use_fused_kernels: false
+
+# พจนานุกรมรองรับ 3 ภาษา: ไทย (th), อังกฤษ (en), ญี่ปุ่น (ja)
 dictionaries:
   th: dictionaries/thai_dict.txt
   en: dictionaries/arpasing_dict.txt
   ja: dictionaries/japanese_dict.txt
+
 extra_phonemes:
-- SP
-- AP
-- pau
-- sil
-- br
+  - SP
+  - AP
+  - pau
+  - sil
+  - br
+
 merged_phoneme_groups:
-- - a
-  - th/a
-  - en/aa
-- - i
-  - th/i
-  - en/iy
-- - u
-  - th/u
-  - en/uw
-- - e
-  - th/e
-  - en/eh
-- - o
-  - th/o
-  - en/ow
+  - [a, th/a, en/aa]
+  - [i, th/i, en/iy]
+  - [u, th/u, en/uw]
+  - [e, th/e, en/eh]
+  - [o, th/o, en/ow]
+
+# ข้อมูลชุดเสียง (auto_sync_test_prefixes ใน run_thai_finetune.py จะซิงก์ test_prefixes อัตโนมัติ)
 datasets:
-- raw_data_dir: data/thai_singer/speaker_01
-  speaker: speaker_01
-  spk_id: 0
-  language: th
-  test_prefixes:
-  - JP04_seg006
-  - EN01_seg040
-  - JP03_seg042
+  - raw_data_dir: data/thai_singer/speaker_01
+    speaker: speaker_01
+    spk_id: 0
+    language: th
+    test_prefixes:
+      - song_01_0001
+      - song_01_0002
+      - song_01_0003
+
 vocoder: NsfHifiGAN
 vocoder_ckpt: checkpoints/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/model.ckpt
 audio_sample_rate: 44100
@@ -46,33 +57,28 @@ fft_size: 2048
 win_size: 2048
 fmin: 40
 fmax: 16000
+
 binarization_args:
   num_workers: 0
+
 augmentation_args:
   random_pitch_shifting:
     enabled: true
-    range:
-    - -3.0
-    - 3.0
+    range: [-3.0, 3.0]
     scale: 0.25
   fixed_pitch_shifting:
     enabled: false
-    targets:
-    - -5.0
-    - 5.0
+    targets: [-5.0, 5.0]
     scale: 0.5
   random_time_stretching:
     enabled: true
-    range:
-    - 0.5
-    - 2.0
+    range: [0.5, 2.0]
     scale: 0.5
+
 binary_data_dir: data/thai_singer_acoustic/binary
 binarizer_cls: preprocessing.acoustic_binarizer.AcousticBinarizer
-spec_min:
-- -12
-spec_max:
-- 0
+spec_min: [-12]
+spec_max: [0]
 mel_vmin: -14.0
 mel_vmax: 4.0
 mel_base: e
@@ -80,20 +86,24 @@ energy_smooth_width: 0.06
 breathiness_smooth_width: 0.06
 voicing_smooth_width: 0.06
 tension_smooth_width: 0.06
+
+# รองรับ 3 ภาษา (th, en, ja) สำหรับ OpenUtau Multi-Language Voicebank
 use_lang_id: true
 num_lang: 3
 use_spk_id: false
 num_spk: 1
 use_mix_ln: false
-mix_ln_layer:
-- 0
-- 2
+mix_ln_layer: [0, 2]
+
+# พารามิเตอร์ควบคุมอารมณ์เสียง
 use_energy_embed: true
 use_breathiness_embed: true
 use_voicing_embed: false
 use_tension_embed: false
 use_key_shift_embed: true
 use_speed_embed: true
+
+# โครงสร้างหลัก LYNXNet2 + Reflow (ตรงกับ Pretrain รุ่นใหม่)
 diffusion_type: reflow
 use_dual_timestep: true
 time_scale_factor: 1000
@@ -122,11 +132,14 @@ backbone_args:
 main_loss_type: l1
 main_loss_log_norm: false
 schedule_type: linear
+
+# Shallow Diffusion
 use_shallow_diffusion: true
 T_start: 0.4
 T_start_infer: 0.4
 K_step: 400
 K_step_infer: 400
+
 shallow_diffusion_args:
   train_aux_decoder: true
   train_diffusion: true
@@ -138,7 +151,10 @@ shallow_diffusion_args:
     kernel_size: 7
     dropout_rate: 0.1
   aux_decoder_grad: 0.1
+
 lambda_aux_mel_loss: 0.2
+
+# การฝึกสอน (ปรับ max_batch_size และ learning rate ให้เหมาะกับการ Fine-tune)
 num_sanity_val_steps: 1
 optimizer_args:
   optimizer_cls: modules.optimizer.muon.Muon_AdamW
@@ -160,18 +176,22 @@ max_updates: 100000
 num_ckpt_keep: 8
 permanent_ckpt_start: 40000
 permanent_ckpt_interval: 10000
+
+# การสกัดระดับเสียงและแยกเสียงร้อง (สลับกลับ world อัตโนมัติหากไม่พบ checkpoints/vr/model.pt)
 pe: rmvpe
 pe_ckpt: checkpoints/rmvpe/model.pt
-hnsep: world
+hnsep: vr
 hnsep_ckpt: checkpoints/vr/model.pt
 f0_min: 40
 f0_max: 1600
+
+# ส่วนตั้งค่า Fine-Tuning สำหรับ acoustic_pretrain_spk-dropped.ckpt
 finetune_enabled: true
 finetune_ckpt_path: checkpoints/pretrain/acoustic_pretrain_spk-dropped.ckpt
 finetune_ignored_params:
-- model.fs2.encoder.embed_tokens
-- model.fs2.txt_embed
-- model.fs2.spk_embed
+  - model.fs2.encoder.embed_tokens
+  - model.fs2.txt_embed
+  - model.fs2.spk_embed
 finetune_strict_shapes: false
 freezing_enabled: false
 frozen_params: []

@@ -1,0 +1,14 @@
+use_cents: true
+time_step: 0.005
+f0_min: 40
+f0_max: 1200
+audio_sample_rate: 44100
+voicing_treshold_midi: 0.45
+voicing_treshold_breath: 0.6
+breath_window_size: 0.05
+breath_min_length: 0.1
+breath_db_threshold: -60
+breath_centroid_treshold: 2000
+max-length-relaxation-factor: 0.1
+pitch-extractor: parselmouth
+write_label: htk

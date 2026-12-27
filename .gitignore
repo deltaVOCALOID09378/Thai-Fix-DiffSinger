@@ -17,3 +17,56 @@ desktop.ini
 .vscode
 .ipynb_checkpoints/
 /Thai-Fix-DiffSinger
+
+# ==============================================================================
+# Archived & Non-Core Files (/agent-workspace-archive - 2026-12-19)
+# ==============================================================================
+AI_Agent_Commands_And_Archive/
+# Command_Runners/ (moved from DiffSinger root)
+0.4.36
+0.7.0
+1.10.0
+Push_Unified_To_GitHub.bat
+Thai_Fix_DiffSinger_Unified.bundle
+sync_pc_from_drive.bat
+Sync_Project_From_Drive.bat
+# Unused_Files/ (moved from DiffSinger root)
+CREDITS_PHONEMES.md.gdoc
+Thai_DiffSinger_Colab_Train_4_0.ipynb
+
+# ==============================================================================
+# Large Binaries, Local Data, Exports, Logs & Google Drive Artifacts (27-12-2026)
+# ==============================================================================
+/pretrain/
+/raw_data/
+/Voicebanks_Ready/
+/OpenUtau_Export/
+/Logs/
+/backups/
+/exported_singers/
+/DiffSinger/
+/DB - Converter Portable/
+/MakeDiffSinger/
+/nnsvs-db-converter/
+scripts/logs/
+*.log
+*.zip
+*.7z
+*.rar
+*.tar.gz
+*.gdoc
+*.gsheet
+*.gslides
+*.tmp
+*.bak
+* (1).*
+* (2).*
+* (3).*
+events.out.tfevents.*
+.env
+.env.local
+credentials.json
+token.json
+*.key
+*.pem
+

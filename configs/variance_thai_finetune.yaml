@@ -1,5 +1,16 @@
+# ==============================================================================
+# 1. Date        : 23/12/2569 BE (23 December 2026 CE)
+# 2. File Name   : variance_thai_finetune.yaml
+# 3. Version     : v4.1
+# 4. Target Path : DiffSinger/configs/variance_thai_finetune.yaml
+# 5. Credit      : Made And Checked By DELTA SYNTH & All Code Agentic AI Engine
+#                  Original by DELTA SYNTH & OpenVPI DiffSinger
+# 6. Purpose     : Fine-tune variance_pretrain_spk-dropped.ckpt for 3-Language
+#                  (th/en/ja) OpenUtau Voicebank (Duration + Pitch + Variances)
+# ==============================================================================
+
 base_config:
-- configs/base.yaml
+  - configs/base.yaml
 task_cls: training.variance_task.VarianceTask
 use_fused_kernels: false
 dictionaries:
@@ -7,36 +18,26 @@ dictionaries:
   en: dictionaries/arpasing_dict.txt
   ja: dictionaries/japanese_dict.txt
 extra_phonemes:
-- SP
-- AP
-- pau
-- sil
-- br
+  - SP
+  - AP
+  - pau
+  - sil
+  - br
 merged_phoneme_groups:
-- - a
-  - th/a
-  - en/aa
-- - i
-  - th/i
-  - en/iy
-- - u
-  - th/u
-  - en/uw
-- - e
-  - th/e
-  - en/eh
-- - o
-  - th/o
-  - en/ow
+  - [a, th/a, en/aa]
+  - [i, th/i, en/iy]
+  - [u, th/u, en/uw]
+  - [e, th/e, en/eh]
+  - [o, th/o, en/ow]
 datasets:
-- raw_data_dir: data/thai_singer/speaker_01
-  speaker: speaker_01
-  spk_id: 0
-  language: th
-  test_prefixes:
-  - TH03_seg064
-  - JP03_seg106
-  - TH04_seg058
+  - raw_data_dir: data/thai_singer/speaker_01
+    speaker: speaker_01
+    spk_id: 0
+    language: th
+    test_prefixes:
+      - song_01_0001
+      - song_01_0002
+      - song_01_0003
 audio_sample_rate: 44100
 hop_size: 512
 fft_size: 2048
@@ -86,8 +87,8 @@ melody_encoder_args:
   enc_layers: 4
 use_glide_embed: false
 glide_types:
-- up
-- down
+  - up
+  - down
 glide_embed_scale: 11.31370849898476
 pitch_prediction_args:
   pitd_norm_min: -8.0
@@ -161,16 +162,16 @@ permanent_ckpt_start: 30000
 permanent_ckpt_interval: 10000
 pe: rmvpe
 pe_ckpt: checkpoints/rmvpe/model.pt
-hnsep: world
+hnsep: vr
 hnsep_ckpt: checkpoints/vr/model.pt
 f0_min: 40
 f0_max: 1600
 finetune_enabled: true
 finetune_ckpt_path: checkpoints/pretrain/variance_pretrain_spk-dropped.ckpt
 finetune_ignored_params:
-- model.spk_embed
-- model.fs2.txt_embed
-- model.fs2.encoder.embed_tokens
+  - model.spk_embed
+  - model.fs2.txt_embed
+  - model.fs2.encoder.embed_tokens
 finetune_strict_shapes: false
 freezing_enabled: false
 frozen_params: []

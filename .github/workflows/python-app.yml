@@ -57,7 +57,7 @@ jobs:
 
       - name: Compile-Check Core Python Scripts
         run: |
-          python -m py_compile app.py auto_pipeline.py AutoDsDict.py diffsinger_enhancer.py fix_diffsinger_pc.py run_thai_finetune.py scripts/binarize.py scripts/train.py scripts/export.py scripts/vocode.py scripts/pack_voicebank_dragdrop.py
+          python -m py_compile app.py auto_pipeline.py dt_modules/autodsdict.py diffsinger_enhancer.py fix_diffsinger_pc.py run_thai_finetune.py scripts/binarize.py scripts/train.py scripts/export.py scripts/vocode.py scripts/pack_voicebank_dragdrop.py
 
       - name: Lint Critical Errors with Flake8
         run: |

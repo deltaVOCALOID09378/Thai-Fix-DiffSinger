@@ -1,20 +1,23 @@
 # ==============================================================================
-# Date: 25 ตุลาคม พ.ศ. 2569 / 25 October 2026
+# Date: 11 ธันวาคม พ.ศ. 2569 / 11 December 2026
 # File Name: variance_task.py
-# Version: 1.6
+# Version: 1.7
 # Credit: Made And Checked By DELTA SYNTH & All Code Agentic AI Engine
 #         Original by DiffSinger Project
 # Location: training/variance_task.py
-# Description: ภารกิจฝึกสอนโมเดลความแปรปรวนเสียง Variance Task เพิ่มระบบแจ้งเตือนสองภาษา และระบบจัดการ VRAM แบบเรียลไทม์
+# Description: ภารกิจฝึกสอนโมเดลความแปรปรวนเสียง Variance Task
+#              [v1.7] แก้ปัญหา Matplotlib figure memory leak (plt.close) และเพิ่ม guard ใน _validation_step
 # ==============================================================================
 
 import gc
 import matplotlib
+
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
 import torch
 import torch.distributions
 import torch.optim
 import torch.utils.data
-import traceback
 
 import utils
 import utils.infer_utils
@@ -27,8 +30,6 @@ from modules.metrics import (
 from modules.toplevel import DiffSingerVariance
 from utils.hparams import hparams
 from utils.plot import dur_to_figure, pitch_note_to_figure, curve_to_figure
-
-matplotlib.use('Agg')
 
 
 class VarianceDataset(BaseDataset):
@@ -115,7 +116,7 @@ class VarianceTask(BaseTask):
             self.variance_prediction_list.append('voicing')
         if hparams.get('predict_tension', False):
             self.variance_prediction_list.append('tension')
-            
+
         self.predict_variances = len(self.variance_prediction_list) > 0
         self.lambda_var_loss = hparams.get('lambda_var_loss', 1.0)
         super()._finish_init()
@@ -128,7 +129,7 @@ class VarianceTask(BaseTask):
                 from modules.backbones.lynxnet2 import LYNXNet2
                 from modules.kernels.integration import patch_diffusion_module
                 from lightning.pytorch.utilities.rank_zero import rank_zero_info
-                
+
                 for predictor_attr, args_key in (
                     ('pitch_predictor', 'pitch_prediction_args'),
                     ('variance_predictor', 'variances_prediction_args'),
@@ -139,7 +140,7 @@ class VarianceTask(BaseTask):
                     glu = (hparams.get(args_key) or {}).get('backbone_args', {}).get('glu_type', 'swiglu')
                     n = patch_diffusion_module(predictor, glu_type=glu)
                     self._fused_kernels_patched += n
-                    
+
                     if n > 0:
                         for attr in ('denoise_fn', 'velocity_fn'):
                             backbone = getattr(predictor, attr, None)
@@ -160,7 +161,7 @@ class VarianceTask(BaseTask):
             try:
                 from modules.kernels.integration import warmup_fused_backbones
                 from lightning.pytorch.utilities.rank_zero import rank_zero_info
-                
+
                 warmup_fused_backbones(
                     self._fused_kernel_backbones,
                     max_frames=hparams['max_batch_frames'],
@@ -188,7 +189,7 @@ class VarianceTask(BaseTask):
             self.register_validation_loss('dur_loss')
             self.register_validation_metric('rhythm_corr', RhythmCorrectness(tolerance=0.05))
             self.register_validation_metric('ph_dur_acc', PhonemeDurationAccuracy(tolerance=0.2))
-            
+
         if self.predict_pitch:
             if self.diffusion_type == 'ddpm':
                 self.pitch_loss = DiffusionLoss(loss_type=hparams['main_loss_type'])
@@ -201,7 +202,7 @@ class VarianceTask(BaseTask):
             self.register_validation_loss('pitch_loss')
             self.register_validation_metric('pitch_acc', RawCurveAccuracy(tolerance=0.5))
             self.register_validation_metric('pitch_r2', RawCurveR2Score())
-            
+
         if self.predict_variances:
             if self.diffusion_type == 'ddpm':
                 self.var_loss = DiffusionLoss(loss_type=hparams['main_loss_type'])
@@ -263,7 +264,7 @@ class VarianceTask(BaseTask):
         )
 
         dur_pred, pitch_pred, variances_pred = output
-        
+
         if infer:
             if dur_pred is not None:
                 dur_pred = dur_pred.round().long()
@@ -272,9 +273,9 @@ class VarianceTask(BaseTask):
             losses = {}
             if dur_pred is not None:
                 losses['dur_loss'] = self.lambda_dur_loss * self.dur_loss(dur_pred, ph_dur, ph2word=ph2word)
-                
+
             non_padding = (mel2ph > 0).unsqueeze(-1) if mel2ph is not None else None
-            
+
             if pitch_pred is not None:
                 if self.diffusion_type == 'ddpm':
                     pitch_x_recon, pitch_noise = pitch_pred
@@ -285,7 +286,7 @@ class VarianceTask(BaseTask):
                 else:
                     raise ValueError(f"| [ERROR] Unknown diffusion type: {self.diffusion_type}")
                 losses['pitch_loss'] = self.lambda_pitch_loss * pitch_loss
-                
+
             if variances_pred is not None:
                 if self.diffusion_type == 'ddpm':
                     var_x_recon, var_noise = variances_pred
@@ -341,21 +342,27 @@ class VarianceTask(BaseTask):
                             note_dur=sample_get('note_dur', i, data_idx),
                             note_rest=sample_get('note_rest', i, data_idx)
                         )
-                    for name in self.variance_prediction_list:
-                        variance_len = self.valid_dataset.metadata[name][data_idx]
-                        gt_variances = sample[name][i][:variance_len].unsqueeze(0)
-                        pred_variances = variances_preds[name][i][:variance_len].unsqueeze(0)
-                        mask = (sample_get('mel2ph', i, data_idx) > 0) & ~sample_get('uv', i, data_idx)
-                        self.valid_metrics[f'{name}_r2'].update(pred=pred_variances, target=gt_variances, mask=mask)
-                        self.plot_curve(
-                            data_idx,
-                            gt_curve=gt_variances,
-                            pred_curve=pred_variances,
-                            curve_name=name
-                        )
+                    if variances_preds is not None:
+                        for name in self.variance_prediction_list:
+                            if name not in variances_preds:
+                                continue
+                            variance_len = self.valid_dataset.metadata[name][data_idx]
+                            gt_variances = sample[name][i][:variance_len].unsqueeze(0)
+                            pred_variances = variances_preds[name][i][:variance_len].unsqueeze(0)
+                            mask = (sample_get('mel2ph', i, data_idx) > 0) & ~sample_get('uv', i, data_idx)
+                            self.valid_metrics[f'{name}_r2'].update(pred=pred_variances, target=gt_variances, mask=mask)
+                            self.plot_curve(
+                                data_idx,
+                                gt_curve=gt_variances,
+                                pred_curve=pred_variances,
+                                curve_name=name
+                            )
         return losses, sample['size']
 
     def plot_dur(self, data_idx, gt_dur, pred_dur, txt=None):
+        if self.logger is None:
+            return
+        fig = None
         try:
             gt_dur = gt_dur[0].cpu().numpy()
             pred_dur = pred_dur[0].cpu().numpy()
@@ -364,8 +371,14 @@ class VarianceTask(BaseTask):
             self.logger.all_rank_experiment.add_figure(f'dur_{data_idx}', fig, self.global_step)
         except Exception:
             pass
+        finally:
+            if fig is not None:
+                plt.close(fig)
 
     def plot_pitch(self, data_idx, gt_pitch, pred_pitch, note_midi, note_dur, note_rest):
+        if self.logger is None:
+            return
+        fig = None
         try:
             gt_pitch = gt_pitch[0].cpu().numpy()
             pred_pitch = pred_pitch[0].cpu().numpy()
@@ -377,8 +390,14 @@ class VarianceTask(BaseTask):
             self.logger.all_rank_experiment.add_figure(f'pitch_{data_idx}', fig, self.global_step)
         except Exception:
             pass
+        finally:
+            if fig is not None:
+                plt.close(fig)
 
     def plot_curve(self, data_idx, gt_curve, pred_curve, base_curve=None, grid=None, curve_name='curve'):
+        if self.logger is None:
+            return
+        fig = None
         try:
             gt_curve = gt_curve[0].cpu().numpy()
             pred_curve = pred_curve[0].cpu().numpy()
@@ -389,6 +408,9 @@ class VarianceTask(BaseTask):
             self.logger.all_rank_experiment.add_figure(f'{curve_name}_{data_idx}', fig, self.global_step)
         except Exception:
             pass
+        finally:
+            if fig is not None:
+                plt.close(fig)
 
     def on_train_epoch_end(self):
         super().on_train_epoch_end()

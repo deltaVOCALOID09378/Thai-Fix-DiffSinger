@@ -127,7 +127,7 @@ class FallbackLocalizer:
                 self.default_strings = yaml.safe_load(f) or {}
         target_path = os.path.join(MAIN_PATH, self.string_path, f"{lang}.yaml")
         if not os.path.exists(target_path) and lang.lower().startswith("th"):
-            target_path = os.path.join(MAIN_PATH, "TH-th.yaml")
+            target_path = os.path.join(MAIN_PATH, "strings", "TH-th.yaml")
         if os.path.exists(target_path):
             with open(target_path, "r", encoding="utf-8") as f:
                 self.strings = yaml.safe_load(f) or {}

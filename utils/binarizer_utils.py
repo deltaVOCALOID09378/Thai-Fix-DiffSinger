@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 # ==============================================================================
 # File: binarizer_utils.py
-# Location: utils/binarizer_utils.py
-# Version: 2.0 (Restored & Hardened for Thai-Fix-DiffSinger)
-# Credits: Made And Checked By DELTA SYNTH & Gemini AI
+# Location: DiffSinger/utils/binarizer_utils.py
+# Version: 2.1 (Restored & Hardened for Thai-Fix-DiffSinger)
+# Date: 23/12/2569 BE (23 December 2026 CE)
+# Credits: Made And Checked By DELTA SYNTH & All Code Agentic AI Engine
+#          Original by OpenVPI / DiffSinger Project
 # ==============================================================================
 import threading
 from typing import Union
@@ -201,3 +203,16 @@ class SinusoidalSmoothingConv1d(torch.nn.Conv1d):
         elif input_tensor.dim() == 2:
             return super().forward(input_tensor.unsqueeze(0)).squeeze(0)
         return super().forward(input_tensor)
+
+
+def dur_sec_to_frames(dur_sec, timestep: float, device='cpu'):
+    """Convert duration sequence in seconds (1D or 2D numpy/tensor) to frame counts."""
+    if isinstance(dur_sec, np.ndarray):
+        dur_sec = torch.from_numpy(dur_sec).to(device=device, dtype=torch.float32)
+    elif not isinstance(dur_sec, torch.Tensor):
+        dur_sec = torch.as_tensor(dur_sec, dtype=torch.float32, device=device)
+    else:
+        dur_sec = dur_sec.to(device=device, dtype=torch.float32)
+    acc = torch.round(torch.cumsum(dur_sec, dim=-1) / timestep + 0.5).long()
+    zero = torch.zeros((*acc.shape[:-1], 1), dtype=torch.long, device=acc.device)
+    return torch.diff(acc, dim=-1, prepend=zero)

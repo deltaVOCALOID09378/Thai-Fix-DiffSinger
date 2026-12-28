@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 # ==============================================================================
-# 1. Date      : 2026-12-09 (พ.ศ. 2569)
+# 1. Date      : 23/12/2569 BE (23 December 2026 CE)
 # 2. File      : variance_binarizer.py
-# 3. Version   : 2.1 (Full Variance Extraction + Multilingual Prefix Safe + Empty-WAV Guard)
-# 4. Credits   : Made And Checked By DELTA SYNTH & Gemini AI
+# 3. Version   : 2.2 (Full Variance Extraction + Multilingual Prefix Safe + Empty-WAV Guard)
+# 4. Credits   : Made And Checked By DELTA SYNTH & All Code Agentic AI Engine
 #                Original by OpenVPI / DiffSinger Project
-# 5. Location  : preprocessing/variance_binarizer.py
+# 5. Location  : DiffSinger/preprocessing/variance_binarizer.py
 # 6. Changes   :
 #    - Restored full extraction of energy, breathiness, voicing, and tension
 #      (fixes KeyError: 'energy' in training/variance_task.py:75).
@@ -20,6 +20,7 @@ import csv
 import gc
 import json
 import os
+import re
 import pathlib
 
 import librosa
@@ -115,6 +116,16 @@ def _auto_estimate_ph_num(ph_tokens: list) -> list:
     if not ph_tokens:
         return []
     return [1] * len(ph_tokens)
+
+
+def _infer_utterance_lang(item_name: str, default_lang: str, lang_map: dict) -> str:
+    """ตรวจจับภาษาของแต่ละไฟล์เสียงจากชื่อไฟล์ (TH / EN / JP) เพื่อรองรับชุดข้อมูล 3 ภาษาในโฟลเดอร์เดียว"""
+    prefix = re.split(r'[_\-\s0-9]', str(item_name).strip(), maxsplit=1)[0].lower()
+    alias = {'en': 'en', 'eng': 'en', 'jp': 'ja', 'ja': 'ja', 'jpn': 'ja', 'th': 'th', 'tha': 'th'}
+    cand = alias.get(prefix)
+    if cand and cand in lang_map:
+        return cand
+    return default_lang
 
 
 class VarianceBinarizer(BaseBinarizer):
@@ -231,23 +242,24 @@ class VarianceBinarizer(BaseBinarizer):
                 raw_ph_dur = str(require('ph_dur')).strip()
                 ph_tokens = raw_ph_seq.split()
                 ph_durs = [float(x) for x in raw_ph_dur.split()]
+                utt_lang = _infer_utterance_lang(item_name, lang, self.lang_map)
 
                 temp_dict = {
                     'ds_idx': item_idx,
                     'spk_id': self.spk_map[spk],
                     'spk_name': spk,
-                    'language_id': self.lang_map[lang],
-                    'language_name': lang,
+                    'language_id': self.lang_map[utt_lang],
+                    'language_name': utt_lang,
                     'wav_fn': str(wav_fn) if wav_fn is not None else None,
                     'lang_seq': [
                         (
-                            self.lang_map[lang if '/' not in p else p.split('/', maxsplit=1)[0]]
-                            if self.phoneme_dictionary.is_cross_lingual(p if '/' in p else f'{lang}/{p}')
+                            self.lang_map[utt_lang if '/' not in p else p.split('/', maxsplit=1)[0]]
+                            if self.phoneme_dictionary.is_cross_lingual(p if '/' in p else f'{utt_lang}/{p}')
                             else 0
                         )
                         for p in ph_tokens
                     ],
-                    'ph_seq': self.phoneme_dictionary.encode(raw_ph_seq, lang=lang),
+                    'ph_seq': self.phoneme_dictionary.encode(raw_ph_seq, lang=utt_lang),
                     'ph_dur': ph_durs,
                     'ph_text': raw_ph_seq,
                     'ph_tokens_raw': ph_tokens,

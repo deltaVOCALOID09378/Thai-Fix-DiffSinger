@@ -349,7 +349,6 @@ def set_hparams(config='', exp_name='', hparams_str='', print_hparams=True, glob
     config_chains = []
     loaded_config = set()
 
-    global hparams
     if args.config == '' and args_work_dir == '':
         raise ValueError(
             format_bilingual_error(

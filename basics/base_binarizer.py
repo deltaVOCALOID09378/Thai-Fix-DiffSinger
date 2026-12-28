@@ -345,7 +345,7 @@ class BaseBinarizer:
         builder = IndexedDatasetBuilder(self.binary_data_dir, prefix=prefix, allowed_attr=self.data_attrs)
 
         def _record_item(_item, is_aug=False):
-            nonlocal total_sec, total_raw_sec, extra_info, max_no
+            nonlocal max_no
             if _item is None:
                 return
             item_no = builder.add_item(_item)

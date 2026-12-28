@@ -303,7 +303,6 @@ def run_subprocess_streaming(cmd, cwd=None):
 
 def stop_active_process():
     """Stop the currently running subprocess."""
-    global _active_process
     with _process_lock:
         if _active_process and _active_process.poll() is None:
             try:

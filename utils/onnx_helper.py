@@ -83,7 +83,6 @@ def model_reorder_io_list(
     :param insert_after_name: the name of the input to be inserted after
     """
     def _reorder_input(input_list: RepeatedCompositeFieldContainer[ValueInfoProto]):
-        nonlocal input_or_output
         target_idx = -1
         insert_after_idx = -1
         for i, value_info in enumerate(input_list):

@@ -221,7 +221,7 @@ def segment_audio_and_labels(wav_path, lab_path, output_folder, max_length_sec):
 # for both folders and wav|lab that are in the folder
 def process_folder(input_folder, output_folder, max_length_sec, report_path):
     os.makedirs(output_folder, exist_ok=True)
-    global total_skipped_files, subfolder_reports
+    global total_skipped_files
     
     processed_files = set()
 

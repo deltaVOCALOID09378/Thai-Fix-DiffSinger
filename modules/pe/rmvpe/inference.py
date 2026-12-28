@@ -1,3 +1,5 @@
+import threading
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -12,15 +14,32 @@ from .spec import MelSpectrogram
 from .utils import to_local_average_f0, to_viterbi_f0
 
 
+def _safe_load_rmvpe_ckpt(model_path, map_location):
+    try:
+        return torch.load(model_path, map_location=map_location, weights_only=False)
+    except TypeError:
+        return torch.load(model_path, map_location=map_location)
+
+
 class RMVPE(BasePE):
     def __init__(self, model_path, hop_length=160, *, device=None):
         self.resample_kernel = {}
+        self._resample_lock = threading.Lock()
         self.device = torch.device(
             ('cuda' if torch.cuda.is_available() else 'cpu') if device is None else device
         )
         self.model = E2E0(4, 1, (2, 2)).eval().to(self.device)
-        ckpt = torch.load(model_path, map_location=self.device)
-        self.model.load_state_dict(((ckpt['model'] if isinstance(ckpt, dict) and 'model' in ckpt else ckpt.get('state_dict', ckpt) if isinstance(ckpt, dict) else ckpt) if isinstance(ckpt, dict) and 'model' in ckpt else ckpt.get('state_dict', ckpt) if isinstance(ckpt, dict) else ckpt), strict=False)
+        ckpt = _safe_load_rmvpe_ckpt(model_path, map_location=self.device)
+        if isinstance(ckpt, dict):
+            if 'model' in ckpt:
+                state_dict = ckpt['model']
+            elif 'state_dict' in ckpt:
+                state_dict = ckpt['state_dict']
+            else:
+                state_dict = ckpt
+        else:
+            state_dict = ckpt
+        self.model.load_state_dict(state_dict, strict=False)
         self.hop_length = hop_length
         self.seg_length = 32 * hop_length
         self.mel_extractor = MelSpectrogram(
@@ -41,27 +60,32 @@ class RMVPE(BasePE):
             f0 = to_local_average_f0(hidden, thred=thred)
         return f0
 
+    @torch.no_grad()
     def infer_from_audio(self, audio, sample_rate=16000, thred=0.03, use_viterbi=False):
         audio = torch.from_numpy(audio).float().unsqueeze(0).to(self.device)
         if sample_rate == 16000:
             audio_res = audio
         else:
             key_str = str(sample_rate)
-            if key_str not in self.resample_kernel:
-                self.resample_kernel[key_str] = Resample(sample_rate, 16000, lowpass_filter_width=128)
-            self.resample_kernel[key_str] = self.resample_kernel[key_str].to(self.device)
-            audio_res = self.resample_kernel[key_str](audio)
+            with self._resample_lock:
+                resampler = self.resample_kernel.get(key_str)
+                if resampler is None:
+                    resampler = Resample(
+                        sample_rate, 16000, lowpass_filter_width=128
+                    ).to(self.device)
+                    self.resample_kernel[key_str] = resampler
+            audio_res = resampler(audio)
         B, T = audio_res.shape
-        n_frames = T // self.hop_length + 1 
+        n_frames = T // self.hop_length + 1
         T1 = T + self.hop_length
         T_pad = self.seg_length * ((T1 - 1) // self.seg_length + 1) - T1
         audio_res = F.pad(audio_res, (0, T_pad))
         mel = self.mel_extractor(audio_res, center=True)
-        with torch.no_grad():
-            hidden = self.model(mel)
+        hidden = self.model(mel)
         f0 = self.decode(hidden[:, :n_frames], thred=thred, use_viterbi=use_viterbi)
         return f0
 
+    @torch.no_grad()
     def get_pitch(
             self, waveform, samplerate, length,
             *, hop_size, f0_min=65, f0_max=1100,

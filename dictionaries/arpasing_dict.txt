@@ -1,0 +1,183 @@
+aa	aa
+ae	ae
+ah	ah
+ao	ao
+aw	aw
+ax	ax
+ay	ay
+eh	eh
+er	er
+ey	ey
+ih	ih
+ix	ix
+iy	iy
+ow	ow
+oy	oy
+uh	uh
+uw	uw
+ux	ux
+b	b
+ch	ch
+d	d
+dh	dh
+dr	dr
+dx	dx
+dz	dz
+el	el
+em	em
+en	en
+f	f
+g	g
+hh	hh
+jh	jh
+k	k
+l	l
+m	m
+n	n
+ng	ng
+nx	nx
+p	p
+q	q
+r	r
+s	s
+sh	sh
+t	t
+th	th
+tr	tr
+ts	ts
+v	v
+w	w
+wh	wh
+y	y
+z	z
+zh	zh
+cl	cl
+vf	vf
+a	ax
+all	ao l
+and	ae n d
+are	aa r
+away	ax w ey
+be	b iy
+blue	b l uw
+by	b ay
+can	k ae n
+come	k ah m
+day	d ey
+do	d uw
+down	d aw n
+dream	d r iy m
+eyes	ay z
+feel	f iy l
+find	f ay n d
+fly	f l ay
+for	f ao r
+free	f r iy
+from	f r ah m
+go	g ow
+good	g uh d
+hand	hh ae n d
+have	hh ae v
+heart	hh aa r t
+hello	hh eh l ow
+here	hh ih r
+high	hh ay
+home	hh ow m
+hope	hh ow p
+i	ay
+in	ih n
+is	ih z
+it	ih t
+just	jh ah s t
+know	n ow
+let	l eh t
+life	l ay f
+light	l ay t
+like	l ay k
+live	l ih v
+long	l ao ng
+look	l uh k
+love	l ah v
+make	m ey k
+me	m iy
+mind	m ay n d
+moon	m uw n
+more	m ao r
+my	m ay
+name	n ey m
+never	n eh v er
+new	n uw
+night	n ay t
+no	n ow
+not	n aa t
+now	n aw
+of	ah v
+oh	ow
+on	aa n
+one	w ah n
+only	ow n l iy
+open	ow p ax n
+or	ao r
+our	aw r
+out	aw t
+over	ow v er
+rain	r ey n
+red	r eh d
+right	r ay t
+run	r ah n
+say	s ey
+sea	s iy
+see	s iy
+shine	sh ay n
+sing	s ih ng
+sky	s k ay
+smile	s m ay l
+so	s ow
+song	s ao ng
+soul	s ow l
+sound	s aw n d
+star	s t aa r
+stay	s t ey
+still	s t ih l
+sun	s ah n
+sweet	s w iy t
+take	t ey k
+tell	t eh l
+that	dh ae t
+the	dh ax
+there	dh eh r
+they	dh ey
+thing	th ih ng
+think	th ih ng k
+this	dh ih s
+through	th r uw
+time	t ay m
+to	t uw
+today	t ax d ey
+together	t ax g eh dh er
+tonight	t ax n ay t
+true	t r uw
+try	t r ay
+two	t uw
+up	ah p
+us	ah s
+voice	v oy s
+wait	w ey t
+want	w aa n t
+way	w ey
+we	w iy
+what	w ah t
+when	w eh n
+where	w eh r
+who	hh uw
+why	w ay
+will	w ih l
+wind	w ih n d
+wish	w ih sh
+with	w ih dh
+word	w er d
+world	w er l d
+yeah	y ae
+yes	y eh s
+you	y uw
+your	y ao r

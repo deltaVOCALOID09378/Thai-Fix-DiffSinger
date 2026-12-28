@@ -7,8 +7,12 @@ local_tools/
 *.pth
 infer_out/
 *.onnx
+# Tier-2 per-project workspaces & generated configs (never tracked in git)
 /data/*
+data/*/config_*.yaml
 !/data/.gitkeep
+# Tier-3 runtime experiment checkpoints & config snapshots
+checkpoints/
 /checkpoints/*
 !/checkpoints/.gitkeep
 /venv/
@@ -17,3 +21,15 @@ desktop.ini
 .vscode
 .ipynb_checkpoints/
 /Thai-Fix-DiffSinger
+# Stray Windows / Google Drive conflict & shortcut files
+* (1).*
+* (2).*
+* (3).*
+*.gdoc
+*.gsheet
+*.gslides
+.sync_source_path
+# Local developer & test caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

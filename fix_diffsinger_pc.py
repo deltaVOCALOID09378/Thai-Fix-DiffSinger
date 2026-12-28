@@ -1,30 +1,32 @@
 # -*- coding: utf-8 -*-
 # ==============================================================================
 # File Name: fix_diffsinger_pc.py
-# Version: 2.1 (All-In-One Multi-File Repair + Strip th/jp/ja + 100% Dataset Phoneme Validator)
-# Purpose: Self-Contained 1-Click Repair Tool for E:\Thai_RVC_WebUI_v.1.1\DiffSinger
-#          1. Scans all .py / .yaml / .txt / .bat files for HTML login-page corruption
-#          2. Restores modules/pe/__init__.py (initialize_pe + get_pitch_extractor)
-#          3. Restores utils/binarizer_utils.py (get_mel_torch + all acoustic/variance utils)
-#          4. Sanitizes all dictionaries/*.txt (removes # comments/blanks, enforces TAB format)
-#          5. Hardens utils/phoneme_utils.py against comment/blank lines
-#          6. Fixes merged_phoneme_groups in YAML configs (prevents invalid tag crash)
-#          7. Patches utils/decomposed_waveform.py (auto-fallback VR -> PyWorld if vr/model.pt missing)
-#          8. Patches basics/base_task.py (CPU map_location + PyTorch 2.6 weights_only=False)
-#          9. Patches modules/optimizer/muon.py (CPU float32 bmm fix for Muon_AdamW)
-#         10. Strips th/, jp/, ja/ from transcriptions.csv & auto-syncs missing phonemes to dicts
-#         11. Patches PhonemeDictionary.encode_one for automatic cross-language (th/en/ja) lookup
-#         12. Runs 100% full-dataset live encode dry-run before training starts
-# Credits: Made And Checked By DELTA SYNTH & Gemini AI
+# Version: 2.2
+# Target Folder: root/
+# Purpose: Self-Contained 1-Click Diagnostic & Repair Tool (Zero-Sprawl: never mutates tracked configs/ or healthy hardened source files).
+# Credits: Made And Checked By DELTA SYNTH & All Agentic AI
+# Original by: DELTA SYNTH
 # ==============================================================================
 
+import ast
 import os
 import re
 import sys
-import ast
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).parent.resolve()
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from utils.bilingual_logger import (
+    ensure_utf8_stdio,
+    log_error,
+    log_info,
+    log_ok,
+    log_warn,
+)
+
+ensure_utf8_stdio()
 
 PE_INIT_CODE = '''# -*- coding: utf-8 -*-
 # ==============================================================================
@@ -598,9 +600,21 @@ def clean_transcriptions_and_sync_phonemes() -> tuple[int, list[str]]:
     return cleaned_rows_total, missing
 
 
-def fix_yaml_configs(configs_dir: Path) -> list[str]:
-    """Fix merged_phoneme_groups, missing VR/vocoder checkpoints, and ja/jp prefixes in finetune YAMLs."""
-    notes = []
+def _is_html_corrupted(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        head = path.read_text(encoding="utf-8", errors="ignore")[:300].lstrip().lower()
+    except Exception:
+        return False
+    return head.startswith("<!doctype html") or head.startswith("<html")
+
+
+def fix_yaml_configs(configs_dir: Path, *, project_dir: Path | None = None) -> list[str]:
+    """Audits YAML configs in read-only mode (NEVER mutating tracked files inside configs/).
+    Returns bilingual diagnostic advisories when VR/vocoder checkpoints are missing.
+    """
+    notes: list[str] = []
     if not configs_dir.exists():
         return notes
 
@@ -614,31 +628,29 @@ def fix_yaml_configs(configs_dir: Path) -> list[str]:
         if not cfg.exists():
             continue
         txt = cfg.read_text(encoding="utf-8", errors="ignore")
-        orig = txt
 
-        # Remove ja/ and jp/ prefixes
-        txt = re.sub(r"\b(?:ja|jp)/", "", txt)
-
-        # Clean merged_phoneme_groups bare vowel entries that fail strict multi-lang check
-        txt = txt.replace("- [a, th/a, en/aa]", "- [th/a, en/aa]")
-        txt = txt.replace("- [i, th/i, en/iy]", "- [th/i, en/iy]")
-        txt = txt.replace("- [u, th/u, en/uw]", "- [th/u, en/uw]")
-        txt = txt.replace("- [e, th/e, en/eh]", "- [th/e, en/eh]")
-        txt = txt.replace("- [o, th/o, en/ow]", "- [th/o, en/ow]")
-
-        # If checkpoints/vr/model.pt is missing, switch hnsep: vr -> hnsep: world
         if not vr_exists and re.search(r"^hnsep:\s*vr\b", txt, re.MULTILINE):
-            txt = re.sub(r"^hnsep:\s*vr\b", "hnsep: world", txt, flags=re.MULTILINE)
-            notes.append(f"{name}: hnsep vr -> world (checkpoints/vr/model.pt not found)")
+            notes.append(f"{name}: advisory hnsep=world (checkpoints/vr/model.pt not found; pass via --hparams or data/<project>/config_*.yaml)")
+            log_warn(
+                f"ไม่พบ checkpoints/vr/model.pt สำหรับ {name} (configs/ จะไม่ถูกแก้ไขโดยตรง)",
+                f"Missing checkpoints/vr/model.pt referenced by {name} (configs/ kept immutable).",
+                code="DS-FIX-VR",
+                fix_th="วาง checkpoints/vr/model.pt หรือกำหนด hnsep: world ใน data/<project>/config_{acoustic,variance}.yaml",
+                fix_en="Place checkpoints/vr/model.pt or override hnsep: world in data/<project>/config_{acoustic,variance}.yaml.",
+            )
 
-        # If vocoder ckpt is missing, disable val_with_vocoder to avoid validation crash
         if not vocoder_exists and re.search(r"^val_with_vocoder:\s*true\b", txt, re.MULTILINE):
-            txt = re.sub(r"^val_with_vocoder:\s*true\b", "val_with_vocoder: false", txt, flags=re.MULTILINE)
-            notes.append(f"{name}: val_with_vocoder true -> false (vocoder ckpt not found)")
+            notes.append(f"{name}: advisory val_with_vocoder=false (vocoder ckpt not found; pass via --hparams or data/<project>/config_*.yaml)")
+            log_warn(
+                f"ไม่พบไฟล์ Vocoder checkpoint สำหรับ {name} (configs/ จะไม่ถูกแก้ไขโดยตรง)",
+                f"Missing vocoder checkpoint referenced by {name} (configs/ kept immutable).",
+                code="DS-FIX-VOC",
+                fix_th="วาง vocoder checkpoint หรือกำหนด val_with_vocoder: false ใน data/<project>/config_{acoustic,variance}.yaml",
+                fix_en="Place the vocoder checkpoint or set val_with_vocoder: false in data/<project>/config_{acoustic,variance}.yaml.",
+            )
 
-        if txt != orig:
-            cfg.write_text(txt, encoding="utf-8")
-            notes.append(f"{name}: updated")
+    if project_dir is not None and not vr_exists:
+        notes.append(f"project_dir={project_dir}: zero-sprawl read-only audit complete")
     return notes
 
 
@@ -653,7 +665,11 @@ def check_dataset_and_checkpoints() -> list[str]:
         import csv
         with open(trans, "r", encoding="utf-8-sig") as f:
             rows = list(csv.DictReader(f))
-        print(f"[OK] Dataset transcriptions.csv loaded: {len(rows)} utterances")
+        log_ok(
+            f"โหลดข้อมูล transcriptions.csv สำเร็จ: {len(rows)} รายการ",
+            f"Dataset transcriptions.csv loaded: {len(rows)} utterances",
+            code="DS-FIX-DS",
+        )
         missing_wavs = 0
         for row in rows[:50]:
             name = row.get("name", "").strip()
@@ -672,7 +688,11 @@ def check_dataset_and_checkpoints() -> list[str]:
         p = ROOT_DIR / ckpt_rel
         if p.exists():
             mb = p.stat().st_size / (1024 * 1024)
-            print(f"[OK] Pretrain checkpoint found: {ckpt_rel} ({mb:.1f} MB)")
+            log_ok(
+                f"พบ Pretrain checkpoint: {ckpt_rel} ({mb:.1f} MB)",
+                f"Pretrain checkpoint found: {ckpt_rel} ({mb:.1f} MB)",
+                code="DS-FIX-CKPT",
+            )
         else:
             warnings_list.append(f"Pretrain checkpoint not found at {ckpt_rel}")
     return warnings_list
@@ -681,7 +701,8 @@ def check_dataset_and_checkpoints() -> list[str]:
 def run_preflight_dry_run() -> bool:
     """Run live Python import + PhonemeDictionary load + 100% transcriptions.csv encode test."""
     import csv
-    sys.path.insert(0, str(ROOT_DIR))
+    if str(ROOT_DIR) not in sys.path:
+        sys.path.insert(0, str(ROOT_DIR))
     try:
         from modules.pe import initialize_pe  # noqa: F401
         from utils.binarizer_utils import get_mel_torch, SinusoidalSmoothingConv1d  # noqa: F401
@@ -697,7 +718,11 @@ def run_preflight_dry_run() -> bool:
                 extra_phonemes=["SP", "AP", "pau", "sil", "br"],
                 merged_groups=[["th/a", "en/aa"], ["th/i", "en/iy"], ["th/u", "en/uw"], ["th/e", "en/eh"], ["th/o", "en/ow"]],
             )
-            print(f"[PASS] Live Dry-Run: PhonemeDictionary loaded cleanly (vocab_size={len(pd)})")
+            log_ok(
+                f"ทดสอบโหลด PhonemeDictionary ผ่าน (vocab_size={len(pd)})",
+                f"Live Dry-Run: PhonemeDictionary loaded cleanly (vocab_size={len(pd)})",
+                code="DS-FIX-DICT",
+            )
 
             trans = ROOT_DIR / "data" / "thai_singer" / "speaker_01" / "transcriptions.csv"
             if trans.exists():
@@ -707,71 +732,74 @@ def run_preflight_dry_run() -> bool:
                     seq = (row.get("ph_seq") or "").strip()
                     if seq:
                         pd.encode(seq, lang="th")
-                print(f"[PASS] 100% Dataset Encode Dry-Run: All {len(rows)} utterances encoded with ZERO KeyErrors!")
+                log_ok(
+                    f"ทดสอบเข้ารหัสชุดข้อมูลครบ {len(rows)} รายการโดยไม่พบ KeyError",
+                    f"100% Dataset Encode Dry-Run: All {len(rows)} utterances encoded with ZERO KeyErrors!",
+                    code="DS-FIX-ENC",
+                )
         return True
     except Exception as e:
-        print(f"[FAIL] Live Dry-Run failed: {e}")
+        log_error(
+            f"การทดสอบระบบเบื้องต้น (Live Dry-Run) ล้มเหลว: {e}",
+            f"Live Dry-Run failed: {e}",
+            code="DS-FIX-DRYRUN",
+            fix_th="ตรวจสอบว่าติดตั้ง dependencies ครบและไฟล์พจนานุกรมใน dictionaries/ ไม่เสียหาย",
+            fix_en="Ensure dependencies are installed and dictionary files in dictionaries/ are intact.",
+        )
         return False
 
 
 def main() -> int:
     print("============================================================================")
-    print("  DELTA SYNTH - DiffSinger PC Deep Multi-File Repair Tool v2.1")
+    print("  DELTA SYNTH - DiffSinger PC Diagnostic & Repair Tool v2.2 (Zero-Sprawl)")
     print(f"  Workspace: {ROOT_DIR}")
     print("============================================================================\n")
 
-    # 1. Restore modules/pe/__init__.py
+    # 1. Restore modules/pe/__init__.py ONLY if missing or HTML-corrupted
     pe_init = ROOT_DIR / "modules" / "pe" / "__init__.py"
-    pe_init.parent.mkdir(parents=True, exist_ok=True)
-    pe_init.write_text(PE_INIT_CODE, encoding="utf-8")
-    ast.parse(PE_INIT_CODE, filename=str(pe_init))
-    print(f"[OK] Restored {pe_init}")
+    if not pe_init.is_file() or _is_html_corrupted(pe_init):
+        pe_init.parent.mkdir(parents=True, exist_ok=True)
+        pe_init.write_text(PE_INIT_CODE, encoding="utf-8")
+        ast.parse(PE_INIT_CODE, filename=str(pe_init))
+        log_ok(f"กู้คืนไฟล์ {pe_init} สำเร็จ", f"Restored corrupted/missing {pe_init}", code="DS-FIX-PE")
+    else:
+        log_info(f"ข้าม {pe_init.name} (ไฟล์สมบูรณ์อยู่แล้ว)", f"Preserved healthy {pe_init}", code="DS-FIX-PE")
 
-    # 2. Restore utils/binarizer_utils.py
+    # 2. Restore utils/binarizer_utils.py ONLY if missing or HTML-corrupted
     bin_utils = ROOT_DIR / "utils" / "binarizer_utils.py"
-    bin_utils.parent.mkdir(parents=True, exist_ok=True)
-    bin_utils.write_text(BINARIZER_UTILS_CODE, encoding="utf-8")
-    ast.parse(BINARIZER_UTILS_CODE, filename=str(bin_utils))
-    print(f"[OK] Restored {bin_utils}")
+    if not bin_utils.is_file() or _is_html_corrupted(bin_utils):
+        bin_utils.parent.mkdir(parents=True, exist_ok=True)
+        bin_utils.write_text(BINARIZER_UTILS_CODE, encoding="utf-8")
+        ast.parse(BINARIZER_UTILS_CODE, filename=str(bin_utils))
+        log_ok(f"กู้คืนไฟล์ {bin_utils} สำเร็จ", f"Restored corrupted/missing {bin_utils}", code="DS-FIX-BINU")
+    else:
+        log_info(f"ข้าม {bin_utils.name} (ไฟล์สมบูรณ์อยู่แล้ว)", f"Preserved healthy {bin_utils}", code="DS-FIX-BINU")
 
-    # 3. Sanitize all dictionaries/*.txt
-    dict_dir = ROOT_DIR / "dictionaries"
-    if dict_dir.exists():
-        for df in sorted(dict_dir.rglob("*.txt")):
-            kept, removed = sanitize_dictionary_file(df)
-            print(f"[OK] Dictionary {df.name}: {kept} valid entries (cleaned {removed} comment/invalid lines)")
-
-    # 4. Strip th/, jp/, ja/ from transcriptions.csv & sync any missing dataset phonemes
+    # 3. Sanitize user dataset transcriptions.csv (never mutates tracked configs/)
     stripped_count, added_phs = clean_transcriptions_and_sync_phonemes()
-    print(f"[OK] Dataset cleanup: stripped {stripped_count} th/jp/ja tokens, synced {len(added_phs)} phonemes")
+    log_ok(
+        f"ทำความสะอาดชุดข้อมูลแล้ว: ลบ prefix {stripped_count} รายการ, ซิงก์หน่วยเสียงเพิ่ม {len(added_phs)} รายการ",
+        f"Dataset cleanup: stripped {stripped_count} th/jp/ja tokens, synced {len(added_phs)} phonemes",
+        code="DS-FIX-CLEAN",
+    )
 
-    # 5. Multi-file runtime patches
-    print(f"[OK] utils/phoneme_utils.py       : {patch_phoneme_utils(ROOT_DIR / 'utils' / 'phoneme_utils.py')}")
-    print(f"[OK] utils/decomposed_waveform.py : {patch_decomposed_waveform(ROOT_DIR / 'utils' / 'decomposed_waveform.py')}")
-    print(f"[OK] basics/base_task.py          : {patch_base_task(ROOT_DIR / 'basics' / 'base_task.py')}")
-    print(f"[OK] modules/optimizer/muon.py    : {patch_muon_optimizer(ROOT_DIR / 'modules' / 'optimizer' / 'muon.py')}")
-
-    # 6. Fix YAML configs (merged_phoneme_groups, hnsep, vocoder, ja/jp)
+    # 4. Read-only YAML config audit (configs/ is IMMUTABLE)
     yaml_notes = fix_yaml_configs(ROOT_DIR / "configs")
     for note in yaml_notes:
-        print(f"[OK] Config -> {note}")
+        print(f"[INFO] Config audit -> {note}", flush=True)
 
-    # 7. Scan all project files for HTML corruption or Python syntax errors
+    # 5. Scan all project files for HTML corruption or Python syntax errors
     html_corrupted = []
     syntax_errors = []
     exts = {".py", ".yaml", ".yml", ".txt", ".bat", ".csv"}
-    skip_dirs = {".git", "__pycache__", "venv", "env", "runtime", "checkpoints", "data"}
+    skip_dirs = {".git", "__pycache__", "venv", "env", "runtime", "checkpoints", "data", "AI_Agent_Commands_And_Archive"}
 
     for p in ROOT_DIR.rglob("*"):
         if not p.is_file() or p.suffix.lower() not in exts:
             continue
         if any(part in skip_dirs for part in p.parts):
             continue
-        try:
-            head = p.read_text(encoding="utf-8", errors="ignore")[:300].lstrip().lower()
-        except Exception:
-            continue
-        if head.startswith("<!doctype html") or head.startswith("<html"):
+        if _is_html_corrupted(p):
             html_corrupted.append(str(p.relative_to(ROOT_DIR)))
         elif p.suffix.lower() == ".py":
             try:
@@ -779,33 +807,45 @@ def main() -> int:
             except SyntaxError as e:
                 syntax_errors.append(f"{p.relative_to(ROOT_DIR)} (line {e.lineno}: {e.msg})")
 
-    # 8. Dataset & checkpoint verification + 100% full-dataset encode dry-run
+    # 6. Dataset & checkpoint verification + 100% full-dataset encode dry-run
     print("\n--- Pre-Flight Checks ---")
     ds_warnings = check_dataset_and_checkpoints()
     dry_ok = run_preflight_dry_run()
 
     print("\n--- Final Summary ---")
     if html_corrupted:
-        print("[WARN] HTML-corrupted files detected:")
-        for item in html_corrupted:
-            print(f"  - {item}")
+        log_warn(
+            f"พบไฟล์ที่เสียหายเป็น HTML จำนวน {len(html_corrupted)} ไฟล์: {', '.join(html_corrupted)}",
+            f"HTML-corrupted files detected ({len(html_corrupted)}): {', '.join(html_corrupted)}",
+            code="DS-FIX-HTML",
+        )
     else:
-        print("[PASS] Zero HTML-corrupted files remaining!")
+        log_ok("ไม่พบไฟล์ที่เสียหายเป็น HTML", "Zero HTML-corrupted files remaining!", code="DS-FIX-HTML")
 
     if syntax_errors:
-        print("[WARN] Python syntax errors detected:")
-        for item in syntax_errors:
-            print(f"  - {item}")
+        log_error(
+            f"พบข้อผิดพลาด Syntax ในไฟล์ Python: {', '.join(syntax_errors)}",
+            f"Python syntax errors detected: {', '.join(syntax_errors)}",
+            code="DS-FIX-SYNTAX",
+        )
     else:
-        print("[PASS] All Python files passed syntax check!")
+        log_ok("ไฟล์ Python ทั้งหมดผ่านการตรวจ Syntax", "All Python files passed syntax check!", code="DS-FIX-SYNTAX")
 
     for w in ds_warnings:
-        print(f"[WARN] {w}")
+        log_warn(w, w, code="DS-FIX-WARN")
 
     if dry_ok and not html_corrupted and not syntax_errors:
-        print("\n[DONE] System verified! Run run_thai_finetune.bat to start training.")
+        log_ok(
+            "ตรวจสอบระบบครบถ้วนพร้อมใช้งาน! รัน run_thai_finetune.bat หรือ auto_pipeline.py เพื่อเริ่มเทรนได้ทันที",
+            "System verified! Run run_thai_finetune.bat or auto_pipeline.py to start training.",
+            code="DS-FIX-DONE",
+        )
         return 0
-    print("\n[DONE WITH WARNINGS] Review warnings above before running run_thai_finetune.bat.")
+    log_warn(
+        "ตรวจสอบเสร็จสิ้นแต่พบคำเตือน กรุณาตรวจเช็กรายการด้านบนก่อนเริ่มเทรน",
+        "Finished with warnings; review the items above before starting training.",
+        code="DS-FIX-DONE-WARN",
+    )
     return 1
 
 

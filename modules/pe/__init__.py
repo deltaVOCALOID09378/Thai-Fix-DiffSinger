@@ -12,6 +12,7 @@ from functools import lru_cache
 import torch
 
 from basics.base_pe import BasePE
+from utils.bilingual_logger import log_warn
 from utils.hparams import hparams
 
 from .pm import ParselmouthPE
@@ -31,22 +32,33 @@ def _get_pitch_extractor(pe: str, pe_ckpt: str, device: torch.device) -> BasePE:
             if alt_ckpt.exists():
                 pe_ckpt = str(alt_ckpt)
             else:
-                print(
-                    f"[TH] คำเตือน: ไม่พบโมเดล RMVPE ที่ '{pe_ckpt}' ระบบสลับไปใช้ Parselmouth อัตโนมัติ\n"
-                    f"[EN] Warning: RMVPE checkpoint '{pe_ckpt}' not found. Falling back to ParselmouthPE.",
-                    flush=True,
+                log_warn(
+                    f"ไม่พบโมเดล RMVPE ที่ '{pe_ckpt}' ระบบสลับไปใช้ Parselmouth อัตโนมัติ",
+                    f"RMVPE checkpoint '{pe_ckpt}' not found. Falling back to ParselmouthPE.",
+                    code="DS-BIN-003",
+                    fix_th="วางไฟล์ checkpoints/rmvpe/model.pt หรือกำหนด pe_ckpt ใน config หากต้องการใช้ RMVPE",
+                    fix_en="Place checkpoints/rmvpe/model.pt or set pe_ckpt in config if you want RMVPE.",
                 )
                 return ParselmouthPE()
         return RMVPE(pe_ckpt, device=device)
     elif pe in ('harvest', 'pyworld', 'world'):
         return HarvestPE()
     else:
-        print(
-            f"[TH] คำเตือน: ไม่รู้จักตัวสกัดระดับเสียง '{pe}' ระบบสลับไปใช้ Parselmouth อัตโนมัติ\n"
-            f"[EN] Warning: Unknown pitch extractor '{pe}'. Falling back to ParselmouthPE.",
-            flush=True,
+        log_warn(
+            f"ไม่รู้จักตัวสกัดระดับเสียง '{pe}' ระบบสลับไปใช้ Parselmouth อัตโนมัติ",
+            f"Unknown pitch extractor '{pe}'. Falling back to ParselmouthPE.",
+            code="DS-BIN-004",
+            fix_th="ตั้งค่า pe เป็น 'rmvpe', 'parselmouth' หรือ 'harvest' ในไฟล์ config",
+            fix_en="Set pe to 'rmvpe', 'parselmouth', or 'harvest' in your config.",
         )
         return ParselmouthPE()
+
+
+def clear_pe_cache() -> None:
+    """Clear cached pitch extractor instances to release GPU/RAM memory."""
+    _get_pitch_extractor.cache_clear()
+    if hasattr(initialize_pe, 'cache_clear'):
+        initialize_pe.cache_clear()
 
 
 def get_pitch_extractor(pe: str, pe_ckpt: str = None, device=None) -> BasePE:

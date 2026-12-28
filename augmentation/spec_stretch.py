@@ -25,6 +25,7 @@ class SpectrogramStretchAugmentation(BaseAugmentation):
         self.pe = pe
 
     @require_same_keys
+    @torch.no_grad()
     def process_item(self, item: dict, key_shift=0., speed=1., replace_spk_id=None) -> dict:
         aug_item = deepcopy(item)
         waveform, _ = librosa.load(aug_item['wav_fn'], sr=hparams['audio_sample_rate'], mono=True)

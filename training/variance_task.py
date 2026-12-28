@@ -33,12 +33,23 @@ matplotlib.use('Agg')
 
 class VarianceDataset(BaseDataset):
     def __init__(self, prefix, preload=False):
-        super(VarianceDataset, self).__init__(prefix, hparams['dataset_size_key'], preload)
-        need_energy = hparams.get('predict_energy', False)
-        need_breathiness = hparams.get('predict_breathiness', False)
-        need_voicing = hparams.get('predict_voicing', False)
-        need_tension = hparams.get('predict_tension', False)
-        self.predict_variances = need_energy or need_breathiness or need_voicing or need_tension
+        super(VarianceDataset, self).__init__(prefix, hparams.get('dataset_size_key', 'lengths'), preload)
+        self.use_spk_id = bool(hparams.get('use_spk_id', False))
+        self.use_lang_id = bool(hparams.get('use_lang_id', False))
+        self.predict_dur = bool(hparams.get('predict_dur', False))
+        self.predict_pitch = bool(hparams.get('predict_pitch', False))
+        self.use_glide_embed = bool(hparams.get('use_glide_embed', False))
+        self.use_melody_encoder = bool(hparams.get('use_melody_encoder', False))
+        self.predict_energy = bool(hparams.get('predict_energy', False))
+        self.predict_breathiness = bool(hparams.get('predict_breathiness', False))
+        self.predict_voicing = bool(hparams.get('predict_voicing', False))
+        self.predict_tension = bool(hparams.get('predict_tension', False))
+        self.predict_variances = (
+            self.predict_energy
+            or self.predict_breathiness
+            or self.predict_voicing
+            or self.predict_tension
+        )
 
     def collater(self, samples):
         batch = super().collater(samples)
@@ -52,32 +63,32 @@ class VarianceDataset(BaseDataset):
             'ph_dur': ph_dur
         })
 
-        if hparams.get('use_spk_id', False):
+        if self.use_spk_id:
             batch['spk_ids'] = torch.LongTensor([s['spk_id'] for s in samples])
-        if hparams.get('use_lang_id', False):
+        if self.use_lang_id:
             batch['languages'] = utils.collate_nd([s['languages'] for s in samples], 0)
-        if hparams.get('predict_dur', False):
+        if self.predict_dur:
             batch['ph2word'] = utils.collate_nd([s['ph2word'] for s in samples], 0)
             batch['midi'] = utils.collate_nd([s['midi'] for s in samples], 0)
-        if hparams.get('predict_pitch', False):
+        if self.predict_pitch:
             batch['note_midi'] = utils.collate_nd([s['note_midi'] for s in samples], -1)
             batch['note_rest'] = utils.collate_nd([s['note_rest'] for s in samples], True)
             batch['note_dur'] = utils.collate_nd([s['note_dur'] for s in samples], 0)
-            if hparams.get('use_glide_embed', False):
+            if self.use_glide_embed:
                 batch['note_glide'] = utils.collate_nd([s['note_glide'] for s in samples], 0)
             batch['mel2note'] = utils.collate_nd([s['mel2note'] for s in samples], 0)
             batch['base_pitch'] = utils.collate_nd([s['base_pitch'] for s in samples], 0)
-        if hparams.get('predict_pitch', False) or self.predict_variances:
+        if self.predict_pitch or self.predict_variances:
             batch['mel2ph'] = utils.collate_nd([s['mel2ph'] for s in samples], 0)
             batch['pitch'] = utils.collate_nd([s['pitch'] for s in samples], 0)
             batch['uv'] = utils.collate_nd([s['uv'] for s in samples], True)
-        if hparams.get('predict_energy', False):
+        if self.predict_energy:
             batch['energy'] = utils.collate_nd([s['energy'] for s in samples], 0)
-        if hparams.get('predict_breathiness', False):
+        if self.predict_breathiness:
             batch['breathiness'] = utils.collate_nd([s['breathiness'] for s in samples], 0)
-        if hparams.get('predict_voicing', False):
+        if self.predict_voicing:
             batch['voicing'] = utils.collate_nd([s['voicing'] for s in samples], 0)
-        if hparams.get('predict_tension', False):
+        if self.predict_tension:
             batch['tension'] = utils.collate_nd([s['tension'] for s in samples], 0)
 
         return batch
@@ -120,10 +131,10 @@ class VarianceTask(BaseTask):
         self.lambda_var_loss = hparams.get('lambda_var_loss', 1.0)
         super()._finish_init()
 
-        # Fuse LYNXNet2 backbone kernels
+        # Fuse LYNXNet2 backbone kernels (CUDA only)
         self._fused_kernels_patched = 0
         self._fused_kernel_backbones = []
-        if hparams.get('use_fused_kernels', False):
+        if hparams.get('use_fused_kernels', False) and torch.cuda.is_available():
             try:
                 from modules.backbones.lynxnet2 import LYNXNet2
                 from modules.kernels.integration import patch_diffusion_module

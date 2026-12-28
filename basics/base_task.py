@@ -3,7 +3,7 @@ import os
 import pathlib
 import shutil
 import sys
-from typing import Dict
+from typing import Dict, Optional
 
 import matplotlib
 
@@ -25,12 +25,78 @@ from utils.training_utils import (
 )
 from utils.phoneme_utils import load_phoneme_dictionary
 from utils.hybrid_engine import move_batch_async, build_hybrid_callback
+from utils.bilingual_logger import format_bilingual_error, log_info as _blog_info
 
 torch.multiprocessing.set_sharing_strategy(os.getenv('TORCH_SHARE_STRATEGY', 'file_system'))
 
 log_format = '%(asctime)s %(message)s'
 logging.basicConfig(stream=sys.stdout, level=logging.INFO,
                     format=log_format, datefmt='%m/%d %I:%M:%S %p')
+
+
+def validate_binary_data_dir(binary_dir: pathlib.Path, dictionaries: Optional[Dict] = None) -> None:
+    """Validate that required binarized dataset artifacts exist before training starts."""
+    binary_dir = pathlib.Path(binary_dir)
+    missing = []
+
+    if not binary_dir.exists() or not binary_dir.is_dir():
+        raise FileNotFoundError(
+            format_bilingual_error(
+                f"ไม่พบโฟลเดอร์ข้อมูล Binary สำหรับการเทรน: {binary_dir}",
+                f"Binary dataset directory does not exist: {binary_dir}",
+                code="DS-TRN-003",
+                fix_th="กรุณารันขั้นตอน Binarize (scripts/binarize.py) ให้สำเร็จก่อนเริ่มการเทรน หรือตรวจสอบค่า binary_data_dir ใน config",
+                fix_en="Run binarization (scripts/binarize.py) first before training, or verify 'binary_data_dir' in your config.",
+            )
+        )
+
+    required_files = [
+        'spk_map.json',
+        'lang_map.json',
+        'train.data',
+        'valid.data',
+    ]
+    for fname in required_files:
+        fpath = binary_dir / fname
+        if not fpath.is_file():
+            missing.append(fname)
+
+    if dictionaries:
+        for lang in dictionaries.keys():
+            dict_name = f'dictionary-{lang}.txt'
+            if not (binary_dir / dict_name).is_file():
+                missing.append(dict_name)
+    else:
+        if not any(binary_dir.glob('dictionary-*.txt')):
+            missing.append('dictionary-*.txt')
+
+    if missing:
+        missing_str = ', '.join(missing)
+        raise FileNotFoundError(
+            format_bilingual_error(
+                f"ไม่พบไฟล์ข้อมูล Binary ที่จำเป็นใน '{binary_dir}': {missing_str}",
+                f"Missing required binary dataset file(s) in '{binary_dir}': {missing_str}",
+                code="DS-TRN-003",
+                fix_th="กรุณารัน Binarize ใหม่ (เช่น python scripts/binarize.py --config <config> --reset) และตรวจว่าข้อมูล train/valid ครบถ้วน",
+                fix_en="Re-run binarization (e.g. python scripts/binarize.py --config <config> --reset) and confirm both train and valid splits succeeded.",
+            )
+        )
+
+
+def _safe_copy_file(src: pathlib.Path, dst: pathlib.Path) -> bool:
+    """Copy a file while safely skipping when source and destination point to the same file."""
+    src_path = pathlib.Path(src)
+    dst_path = pathlib.Path(dst)
+    try:
+        if dst_path.exists() and src_path.resolve() == dst_path.resolve():
+            return False
+    except OSError:
+        pass
+    try:
+        shutil.copy(src_path, dst_path)
+        return True
+    except shutil.SameFileError:
+        return False
 
 
 class BaseTask(pl.LightningModule):
@@ -138,11 +204,7 @@ class BaseTask(pl.LightningModule):
         #     raise RuntimeError("")
 
         if pre_train_ckpt_path is not None:
-            # [DELTA_SYNTH_PATCH] safe cpu torch.load
-            try:
-                ckpt = torch.load(pre_train_ckpt_path, map_location='cpu', weights_only=False)
-            except TypeError:
-                ckpt = torch.load(pre_train_ckpt_path, map_location='cpu')
+            ckpt = utils.safe_torch_load(pre_train_ckpt_path, map_location='cpu')
             # if ckpt.get('category') is None:
             #     raise RuntimeError("")
 
@@ -167,7 +229,15 @@ class BaseTask(pl.LightningModule):
                 print(i)
             return state_dict
         else:
-            raise RuntimeError("")
+            raise RuntimeError(
+                format_bilingual_error(
+                    "เปิดใช้งาน finetune_enabled แต่ไม่ได้ระบุเส้นทาง finetune_ckpt_path",
+                    "finetune_enabled is true but 'finetune_ckpt_path' is not set.",
+                    code="DS-TRN-009",
+                    fix_th="ระบุเส้นทางไฟล์ checkpoint ตั้งต้นใน finetune_ckpt_path หรือตั้ง finetune_enabled: false",
+                    fix_en="Set 'finetune_ckpt_path' to a valid checkpoint file or set 'finetune_enabled: false'.",
+                )
+            )
 
     def _build_model(self):
         raise NotImplementedError()
@@ -222,11 +292,22 @@ class BaseTask(pl.LightningModule):
 
         # logs to progress bar
         self.log_dict(log_outputs, prog_bar=True, logger=False, on_step=True, on_epoch=False)
-        self.log('lr', self.lr_schedulers().get_last_lr()[0], prog_bar=True, logger=False, on_step=True, on_epoch=False)
+        scheduler = self.lr_schedulers()
+        current_lr = None
+        if scheduler is not None:
+            if isinstance(scheduler, (list, tuple)):
+                scheduler = scheduler[0] if len(scheduler) > 0 else None
+            if scheduler is not None and hasattr(scheduler, 'get_last_lr'):
+                last_lrs = scheduler.get_last_lr()
+                if last_lrs:
+                    current_lr = last_lrs[0]
+        if current_lr is not None:
+            self.log('lr', current_lr, prog_bar=True, logger=False, on_step=True, on_epoch=False)
         # logs to tensorboard
         if self.global_step % hparams['log_interval'] == 0:
             tb_log = {f'training/{k}': v for k, v in log_outputs.items()}
-            tb_log['training/lr'] = self.lr_schedulers().get_last_lr()[0]
+            if current_lr is not None:
+                tb_log['training/lr'] = current_lr
             self.logger.log_metrics(tb_log, step=self.global_step)
 
         return total_loss
@@ -372,19 +453,12 @@ class BaseTask(pl.LightningModule):
             disallow_empty_batch=False,
             pad_batch_assignment=False
         )
-        num_workers = int(hparams.get('ds_workers', 0) or 0)
-        dl_kwargs = dict(
-            num_workers=num_workers,
-            pin_memory=torch.cuda.is_available(),
-        )
-        if num_workers > 0:
-            dl_kwargs['prefetch_factor'] = hparams.get('dataloader_prefetch_factor', 2)
-            dl_kwargs['persistent_workers'] = True
         return torch.utils.data.DataLoader(
             self.valid_dataset,
             collate_fn=self.valid_dataset.collater,
             batch_sampler=sampler,
-            **dl_kwargs
+            num_workers=0,
+            pin_memory=torch.cuda.is_available(),
         )
 
     def test_dataloader(self):
@@ -468,21 +542,30 @@ class BaseTask(pl.LightningModule):
         if not hparams['infer']:  # train
             @rank_zero_only
             def train_payload_copy():
-                # Copy files to work_dir
+                # Validate required binary artifacts before copying or starting training
                 binary_dir = pathlib.Path(hparams['binary_data_dir'])
+                dictionaries = hparams.get('dictionaries') or {}
+                validate_binary_data_dir(binary_dir, dictionaries)
+                work_dir.mkdir(parents=True, exist_ok=True)
+
+                # Copy files to work_dir safely (guarding against SameFileError)
                 spk_map_dst = work_dir / 'spk_map.json'
                 spk_map_src = binary_dir / 'spk_map.json'
-                shutil.copy(spk_map_src, spk_map_dst)
-                print(f'| Copied spk map to {spk_map_dst}.')
+                if _safe_copy_file(spk_map_src, spk_map_dst):
+                    _blog_info(f"คัดลอก spk_map.json ไปยัง {spk_map_dst}", f"Copied spk map to {spk_map_dst}.", code="DS-TRN-003")
                 lang_map_dst = work_dir / 'lang_map.json'
                 lang_map_src = binary_dir / 'lang_map.json'
-                shutil.copy(lang_map_src, lang_map_dst)
-                print(f'| Copied lang map to {lang_map_dst}.')
-                for lang in hparams['dictionaries'].keys():
+                if _safe_copy_file(lang_map_src, lang_map_dst):
+                    _blog_info(f"คัดลอก lang_map.json ไปยัง {lang_map_dst}", f"Copied lang map to {lang_map_dst}.", code="DS-TRN-003")
+                for lang in dictionaries.keys():
                     dict_dst = work_dir / f'dictionary-{lang}.txt'
                     dict_src = binary_dir / f'dictionary-{lang}.txt'
-                    shutil.copy(dict_src, dict_dst)
-                    print(f'| Copied dictionary for language \'{lang}\' to {dict_dst}.')
+                    if _safe_copy_file(dict_src, dict_dst):
+                        _blog_info(
+                            f"คัดลอกพจนานุกรมภาษา '{lang}' ไปยัง {dict_dst}",
+                            f"Copied dictionary for language '{lang}' to {dict_dst}.",
+                            code="DS-TRN-003",
+                        )
 
             train_payload_copy()
             trainer.fit(task, ckpt_path=get_latest_checkpoint_path(work_dir))

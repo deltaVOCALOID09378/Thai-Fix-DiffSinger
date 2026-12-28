@@ -21,9 +21,9 @@ import gc
 import json
 import os
 import pathlib
-import traceback
 
 import librosa
+import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -33,13 +33,14 @@ from basics.base_binarizer import BaseBinarizer, BinarizationError
 from basics.base_pe import BasePE
 from modules.fastspeech.tts_modules import LengthRegulator
 from modules.pe import initialize_pe
+from utils.bilingual_logger import log_exception, log_info, log_warn
 from utils.binarizer_utils import (
     SinusoidalSmoothingConv1d,
-    get_mel2ph_torch,
-    get_energy_librosa,
     get_breathiness,
-    get_voicing,
+    get_energy_librosa,
+    get_mel2ph_torch,
     get_tension_base_harmonic,
+    get_voicing,
 )
 from utils.decomposed_waveform import DecomposedWaveform
 from utils.hparams import hparams
@@ -80,9 +81,20 @@ voicing_smooth: SinusoidalSmoothingConv1d = None
 tension_smooth: SinusoidalSmoothingConv1d = None
 
 
+def reset_worker_globals() -> None:
+    """Reset module-level pitch extractor and smoother caches."""
+    global pitch_extractor, midi_smooth, energy_smooth, breathiness_smooth, voicing_smooth, tension_smooth
+    pitch_extractor = None
+    midi_smooth = None
+    energy_smooth = None
+    breathiness_smooth = None
+    voicing_smooth = None
+    tension_smooth = None
+
+
 def log_bilingual(th, en):
     """แสดงผลข้อความ 2 ภาษาตามมาตรฐานของ DELTA SYNTH"""
-    print(f"[TH] {th}\n[EN] {en}", flush=True)
+    return log_info(th, en)
 
 
 def _resolve_hnsep_algorithm() -> str:
@@ -327,13 +339,16 @@ class VarianceBinarizer(BaseBinarizer):
         if midi_map:
             midis = sorted(midi_map.keys())
             notes = [librosa.midi_to_note(m, unicode=False) for m in range(midis[0], midis[-1] + 1)]
-            plt = distribution_to_figure(
+            fig = distribution_to_figure(
                 title='MIDI Pitch Distribution Summary',
                 x_label='MIDI Key', y_label='Number of occurrences',
                 items=notes, values=[midi_map.get(m, 0) for m in range(midis[0], midis[-1] + 1)]
             )
             filename = self.binary_data_dir / 'midi_distribution.jpg'
-            plt.savefig(fname=filename, bbox_inches='tight', pad_inches=0.25)
+            try:
+                fig.savefig(fname=filename, bbox_inches='tight', pad_inches=0.25)
+            finally:
+                plt.close(fig)
             print(f"| save summary to '{filename}'")
 
     @torch.no_grad()
@@ -376,9 +391,10 @@ class VarianceBinarizer(BaseBinarizer):
                 waveform, _ = librosa.load(meta_data['wav_fn'], sr=hparams['audio_sample_rate'], mono=True)
                 min_samples = max(int(hparams['hop_size']), 512)
                 if waveform is None or len(waveform) < min_samples:
-                    log_bilingual(
+                    log_warn(
                         f"ข้ามไฟล์ '{item_name}': ไฟล์เสียงว่างเปล่าหรือสั้นเกินไป ({0 if waveform is None else len(waveform)} samples)",
-                        f"Skipped '{item_name}': empty or too-short waveform ({0 if waveform is None else len(waveform)} samples)"
+                        f"Skipped '{item_name}': empty or too-short waveform ({0 if waveform is None else len(waveform)} samples)",
+                        code="DS-BIN-007",
                     )
                     return None
 
@@ -404,17 +420,19 @@ class VarianceBinarizer(BaseBinarizer):
                     interp_uv=True
                 )
             if f0 is None or uv is None:
-                log_bilingual(
+                log_warn(
                     f"ข้ามไฟล์ '{item_name}': ไม่สามารถสกัดค่า F0 ได้",
-                    f"Skipped '{item_name}': failed to extract f0"
+                    f"Skipped '{item_name}': failed to extract f0",
+                    code="DS-BIN-007",
                 )
                 return None
 
             uv_arr = np.asarray(uv, dtype=bool)
             if uv_arr.all():
-                log_bilingual(
+                log_warn(
                     f"ข้ามไฟล์ '{item_name}': ไม่พบค่า F0 (เสียงเงียบทั้งหมด)",
-                    f"Skipped '{item_name}': empty ground truth f0"
+                    f"Skipped '{item_name}': empty ground truth f0",
+                    code="DS-BIN-007",
                 )
                 return None
 
@@ -507,7 +525,7 @@ class VarianceBinarizer(BaseBinarizer):
                 global midi_smooth
                 if midi_smooth is None:
                     midi_smooth = SinusoidalSmoothingConv1d(
-                        round(hparams['midi_smooth_width'] / self.timestep)
+                        round(hparams.get('midi_smooth_width', 0.06) / self.timestep)
                     ).eval().to(self.device)
                 smoothed_midi_pitch = midi_smooth(frame_midi_pitch[None])[0]
                 processed_input['base_pitch'] = smoothed_midi_pitch.cpu().numpy()
@@ -542,7 +560,7 @@ class VarianceBinarizer(BaseBinarizer):
                     global energy_smooth
                     if energy_smooth is None:
                         energy_smooth = SinusoidalSmoothingConv1d(
-                            round(hparams['energy_smooth_width'] / self.timestep)
+                            round(hparams.get('energy_smooth_width', 0.06) / self.timestep)
                         ).eval().to(self.device)
                     energy = energy_smooth(torch.from_numpy(energy).to(self.device)[None])[0].cpu().numpy().astype(np.float32)
 
@@ -581,7 +599,7 @@ class VarianceBinarizer(BaseBinarizer):
                     global breathiness_smooth
                     if breathiness_smooth is None:
                         breathiness_smooth = SinusoidalSmoothingConv1d(
-                            round(hparams['breathiness_smooth_width'] / self.timestep)
+                            round(hparams.get('breathiness_smooth_width', 0.06) / self.timestep)
                         ).eval().to(self.device)
                     breathiness = breathiness_smooth(torch.from_numpy(breathiness).to(self.device)[None])[0].cpu().numpy().astype(np.float32)
 
@@ -608,7 +626,7 @@ class VarianceBinarizer(BaseBinarizer):
                     global voicing_smooth
                     if voicing_smooth is None:
                         voicing_smooth = SinusoidalSmoothingConv1d(
-                            round(hparams['voicing_smooth_width'] / self.timestep)
+                            round(hparams.get('voicing_smooth_width', 0.06) / self.timestep)
                         ).eval().to(self.device)
                     voicing = voicing_smooth(torch.from_numpy(voicing).to(self.device)[None])[0].cpu().numpy().astype(np.float32)
 
@@ -635,7 +653,7 @@ class VarianceBinarizer(BaseBinarizer):
                     global tension_smooth
                     if tension_smooth is None:
                         tension_smooth = SinusoidalSmoothingConv1d(
-                            round(hparams['tension_smooth_width'] / self.timestep)
+                            round(hparams.get('tension_smooth_width', 0.06) / self.timestep)
                         ).eval().to(self.device)
                     tension = tension_smooth(torch.from_numpy(tension).to(self.device)[None])[0].cpu().numpy().astype(np.float32)
 
@@ -646,11 +664,14 @@ class VarianceBinarizer(BaseBinarizer):
             return processed_input
 
         except Exception as e:
-            log_bilingual(
-                f"เกิดข้อผิดพลาดในการประมวลผล Variance Item '{item_name}': {e}",
-                f"Error processing Variance Item '{item_name}': {e}"
+            log_exception(
+                e,
+                f"เกิดข้อผิดพลาดในการประมวลผล Variance Item '{item_name}'",
+                f"Error processing Variance Item '{item_name}'",
+                code="DS-BIN-007",
+                fix_th="ตรวจสอบไฟล์เสียง ค่าพารามิเตอร์ใน config และ transcriptions.csv ของรายการนี้",
+                fix_en="Inspect the audio file, config parameters, and transcriptions.csv entry for this item.",
             )
-            traceback.print_exc()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
             return None

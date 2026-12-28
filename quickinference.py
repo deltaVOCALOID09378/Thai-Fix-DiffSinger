@@ -1,20 +1,38 @@
 # -*- coding: utf-8 -*-
+# ==============================================================================
+# File Name: quickinference.py
+# Version: 3.1
+# Target Folder: root/
+# Purpose: DELTA SYNTH Quick Inference Studio (shell=False space-safe subprocess execution, no-conda fallback & bilingual diagnostics).
+# Credits: Made And Checked By DELTA SYNTH & All Agentic AI
+# Original by: DELTA SYNTH
+# ==============================================================================
 """
-DELTA SYNTH — Quick Inference Studio v3.0.0 (quickinference.py)
+DELTA SYNTH — Quick Inference Studio v3.1.0 (quickinference.py)
 ระบบทดสอบเรนเดอร์เสียงร้อง DiffSinger แบบรวดเร็ว รองรับทุกฮาร์ดแวร์ (CUDA, DirectML, ROCm, MPS, CPU+GPU Hybrid)
-พร้อมหน้าต่างกว้างเต็มตา คำอธิบายภาษาไทย ตัวอย่างการกรอกข้อมูล และระบบวิเคราะห์ข้อผิดพลาดอัตโนมัติ
 """
 
-import os
-import sys
 import json
-import yaml
-import threading
+import os
 import subprocess
-import tkinter as tk
-from tkinter import filedialog, messagebox
-import customtkinter as ctk
-from PIL import Image, ImageTk
+import sys
+import threading
+from typing import List, Optional
+
+import yaml
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox
+except ImportError:
+    tk = None
+    filedialog = None
+    messagebox = None
+
+try:
+    import customtkinter as ctk
+except ImportError:
+    ctk = None
 
 try:
     from ezlocalizr import ezlocalizr
@@ -25,35 +43,105 @@ try:
     import delta_core
 except ImportError:
     import importlib.util as _ilu
-    _spec = _ilu.spec_from_file_location("delta_core", os.path.join(os.path.abspath(os.path.dirname(__file__)), "delta_core.py"))
+    _spec = _ilu.spec_from_file_location(
+        "delta_core",
+        os.path.join(os.path.abspath(os.path.dirname(__file__)), "delta_core.py"),
+    )
     delta_core = _ilu.module_from_spec(_spec)
     sys.modules["delta_core"] = delta_core
     _spec.loader.exec_module(delta_core)
+
 from delta_core import (
-    MAIN_PATH,
     APP_VERSION,
-    LocalPathManager,
+    MAIN_PATH,
     HardwareAccelerator,
+    LocalPathManager,
     ThaiErrorDiagnostics,
-    safe_chdir,
-    is_windows,
     is_linux,
     is_macos,
+    is_windows,
+)
+from utils.bilingual_logger import (
+    ensure_utf8_stdio,
+    log_error,
+    log_info,
+    log_warn,
 )
 
-os.chdir(MAIN_PATH)
+ensure_utf8_stdio()
+
+
+# ═══════════════════════════════════════════════════════════════
+#  PURE SPACE-SAFE SUBPROCESS & PYTHON RESOLUTION HELPERS
+# ═══════════════════════════════════════════════════════════════
+
+def resolve_inference_python(base_path: str = MAIN_PATH, env_name: str = "difftrainerA") -> str:
+    """Resolves Python executable safely WITHOUT requiring `conda` to be installed.
+    Checks:
+      1. Local/system Conda env `<conda_root>/envs/<env_name>/python(.exe)` if present
+      2. Bundled `<base_path>/runtime/python.exe`
+      3. Local venv `<base_path>/.venv/Scripts/python.exe` or `.venv/bin/python`
+      4. Current interpreter (`sys.executable`)
+    """
+    base_abs = os.path.abspath(base_path)
+    candidates: List[str] = []
+
+    if is_windows():
+        candidates.extend([
+            os.path.join(base_abs, "miniconda", "envs", env_name, "python.exe"),
+            os.path.join(base_abs, "miniconda3", "envs", env_name, "python.exe"),
+            os.path.join(os.path.expanduser("~"), "miniconda3", "envs", env_name, "python.exe"),
+            os.path.join(os.path.expanduser("~"), "anaconda3", "envs", env_name, "python.exe"),
+            os.path.join(base_abs, "runtime", "python.exe"),
+            os.path.join(base_abs, ".venv", "Scripts", "python.exe"),
+        ])
+    else:
+        candidates.extend([
+            os.path.join(base_abs, "miniconda", "envs", env_name, "bin", "python"),
+            os.path.join(base_abs, "miniconda3", "envs", env_name, "bin", "python"),
+            os.path.join(os.path.expanduser("~"), "miniconda3", "envs", env_name, "bin", "python"),
+            os.path.join(os.path.expanduser("~"), "anaconda3", "envs", env_name, "bin", "python"),
+            os.path.join(base_abs, ".venv", "bin", "python"),
+        ])
+
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    return sys.executable
+
+
+def build_infer_command(
+    mode: str,
+    ds_path: str,
+    exp_name: str,
+    out_dir: str,
+    title: str,
+    *,
+    spk_name: str = "",
+    lang_name: str = "",
+    predict_flags: Optional[List[str]] = None,
+    python_exe: Optional[str] = None,
+    diffsinger_dir: str = MAIN_PATH,
+) -> List[str]:
+    """Builds a space-safe argv list (for subprocess.Popen(..., shell=False)).
+    Never embeds literal shell quotes inside arguments.
+    """
+    py = python_exe or resolve_inference_python(diffsinger_dir)
+    infer_script = os.path.join(os.path.abspath(diffsinger_dir), "scripts", "infer.py")
+    cmd: List[str] = [py, infer_script, mode, str(ds_path), "--exp", str(exp_name)]
+    if spk_name:
+        cmd.extend(["--spk", str(spk_name)])
+    if lang_name:
+        cmd.extend(["--lang", str(lang_name)])
+    cmd.extend(["--out", str(out_dir), "--title", str(title)])
+    for flag in (predict_flags or []):
+        cmd.extend(["--predict", str(flag)])
+    return cmd
+
+
+# ─── Runtime State (Clean Unquoted Paths) ─────────────────────
 path_mgr = LocalPathManager(MAIN_PATH)
-path_mgr.ensure_all_directories()
 hw_mgr = HardwareAccelerator()
-hw_info = hw_mgr.detect_all_hardware()
-
-if os.path.exists(path_mgr.theme_file):
-    try:
-        ctk.set_default_color_theme(path_mgr.theme_file)
-    except Exception:
-        pass
-
-conda_path = path_mgr.resolve_conda_path()
 diffolder = path_mgr.diffsinger_dir
 ckpts = path_mgr.diffsinger_ckpts_dir
 
@@ -61,22 +149,6 @@ guisettings = {
     "lang": "TH-th",
     "hardware_mode": "auto_hybrid",
 }
-if os.path.exists(path_mgr.guisettings_file):
-    try:
-        with open(path_mgr.guisettings_file, "r", encoding="utf-8") as c:
-            loaded = yaml.safe_load(c)
-            if isinstance(loaded, dict):
-                guisettings.update(loaded)
-    except Exception:
-        pass
-
-for font_file in ["RedHatDisplay-Regular.ttf", "MPLUS2-Regular.ttf", "NotoSansSC-Regular.ttf", "NotoSansTC-Regular.ttf"]:
-    fp = os.path.join(path_mgr.assets_dir, font_file)
-    if os.path.exists(fp):
-        try:
-            ctk.FontManager.load_font(fp)
-        except Exception:
-            pass
 
 font_th = "Leelawadee UI" if is_windows() else ("Noto Sans Thai" if is_linux() else "SF Display")
 font_en = "Red Hat Display"
@@ -84,15 +156,13 @@ font_jp = "M PLUS 2"
 font_cn = "Noto Sans SC"
 font_tw = "Noto Sans TC"
 
-# Safe initialized global state variables (fixes NameError when buttons are clicked out of order)
-varckptQ = ""
-acockptQ = ""
-dsinputQ = ""
-dslocQ = ""
-dsname2Q = ""
-postvarQ = ""
-postvardsQ = ""
-renderedQ = ""
+varckpt_path = ""
+acockpt_path = ""
+dsinput_path = ""
+dsloc_path = ""
+dsname2_val = ""
+postvar_val = ""
+postvards_path = ""
 rendered_raw_path = ""
 
 bre_status = False
@@ -108,8 +178,41 @@ hasenergy = False
 hasbreathiness = False
 
 
+def _init_gui_runtime() -> None:
+    """Initializes theme, fonts, and settings only when launching the desktop GUI."""
+    path_mgr.ensure_all_directories()
+    hw_mgr.detect_all_hardware()
+    if ctk is not None and os.path.exists(path_mgr.theme_file):
+        try:
+            ctk.set_default_color_theme(path_mgr.theme_file)
+        except Exception:
+            pass
+    if os.path.exists(path_mgr.guisettings_file):
+        try:
+            with open(path_mgr.guisettings_file, "r", encoding="utf-8") as c:
+                loaded = yaml.safe_load(c)
+                if isinstance(loaded, dict):
+                    guisettings.update(loaded)
+        except Exception:
+            pass
+    if ctk is not None:
+        for font_file in [
+            "RedHatDisplay-Regular.ttf",
+            "MPLUS2-Regular.ttf",
+            "NotoSansSC-Regular.ttf",
+            "NotoSansTC-Regular.ttf",
+        ]:
+            fp = os.path.join(path_mgr.assets_dir, font_file)
+            if os.path.exists(fp):
+                try:
+                    ctk.FontManager.load_font(fp)
+                except Exception:
+                    pass
+
+
 class FallbackLocalizer:
     """ตัวจัดการภาษาสำรองหาก ezlocalizr ไม่พบคีย์"""
+
     def __init__(self, lang="TH-th", string_path="strings", default_lang="en_US"):
         self.lang = lang
         self.string_path = string_path
@@ -136,8 +239,14 @@ class FallbackLocalizer:
         return self.strings.get(key) or self.default_strings.get(key) or key
 
 
-class QuickInferenceApp(ctk.CTk):
+_CTK_BASE = ctk.CTk if ctk is not None else object
+
+
+class QuickInferenceApp(_CTK_BASE):
     def __init__(self):
+        if ctk is None or tk is None:
+            raise RuntimeError("customtkinter/tkinter is required to launch QuickInferenceApp GUI.")
+        _init_gui_runtime()
         super().__init__()
         self.title(f"DELTA SYNTH — Quick Inference Studio v{APP_VERSION} (ระบบทดสอบเสียงร้อง AI)")
         self.geometry("1280x840")
@@ -153,7 +262,8 @@ class QuickInferenceApp(ctk.CTk):
 
         self.lang_var = ctk.StringVar(value=guisettings.get("lang", "TH-th"))
         self.hw_mode_var = ctk.StringVar(value=guisettings.get("hardware_mode", "auto_hybrid"))
-        self.L = FallbackLocalizer(language_or_code := self.lang_var.get())
+        language_or_code = self.lang_var.get()
+        self.L = FallbackLocalizer(language_or_code)
         self._setup_fonts(language_or_code)
 
         self.grid_columnconfigure(0, weight=1)
@@ -243,7 +353,6 @@ class QuickInferenceApp(ctk.CTk):
         main_frame.grid_columnconfigure(1, weight=2)
         main_frame.grid_rowconfigure(0, weight=1)
 
-        # Left Panel: Controls
         left = ctk.CTkFrame(main_frame)
         left.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
         left.grid_columnconfigure((0, 1), weight=1)
@@ -269,7 +378,6 @@ class QuickInferenceApp(ctk.CTk):
         )
         self.lbl_paths.grid(row=2, column=0, columnspan=2, padx=12, pady=4, sticky="w")
 
-        # Overwrite Parameters Frame
         over_frame = ctk.CTkFrame(left)
         over_frame.grid(row=3, column=0, columnspan=2, padx=10, pady=8, sticky="ew")
         over_frame.grid_columnconfigure((0, 1, 2), weight=1)
@@ -294,7 +402,6 @@ class QuickInferenceApp(ctk.CTk):
         ctk.CTkCheckBox(over_frame, text="ten (ความตึงเนื้อเสียง)", variable=self.overten, font=self.font).grid(row=2, column=1, padx=10, pady=6, sticky="w")
         ctk.CTkCheckBox(over_frame, text="voc (ความก้องของเสียง)", variable=self.overvoc, font=self.font).grid(row=2, column=2, padx=10, pady=6, sticky="w")
 
-        # Speaker & Language Inputs with clear labels and examples
         inp_frame = ctk.CTkFrame(left)
         inp_frame.grid(row=4, column=0, columnspan=2, padx=10, pady=8, sticky="ew")
         inp_frame.grid_columnconfigure((0, 1), weight=1)
@@ -310,7 +417,6 @@ class QuickInferenceApp(ctk.CTk):
         self.lcode_entry = ctk.CTkEntry(inp_frame, textvariable=self.lcode_var, font=self.font, height=34)
         self.lcode_entry.grid(row=1, column=1, padx=10, pady=(0, 10), sticky="ew")
 
-        # Action Buttons
         btn_ds = ctk.CTkButton(left, text="3. " + self.L("getds"), command=self.select_ds_file, font=self.font_bold, height=40)
         btn_ds.grid(row=5, column=0, padx=10, pady=8, sticky="ew")
 
@@ -328,7 +434,6 @@ class QuickInferenceApp(ctk.CTk):
         btn_replay = ctk.CTkButton(left, text="5. " + self.L("replay"), command=self.replay_audio, font=self.font, height=36)
         btn_replay.grid(row=6, column=0, columnspan=2, padx=10, pady=(4, 10), sticky="ew")
 
-        # Right Panel: Thai Guide & Examples for Quick Inference
         right = ctk.CTkFrame(main_frame)
         right.grid(row=0, column=1, sticky="nsew", padx=(0, 10), pady=10)
         right.grid_columnconfigure(0, weight=1)
@@ -346,17 +451,17 @@ class QuickInferenceApp(ctk.CTk):
         guide_text = (
             "【วิธีใช้งานหน้าต่างทดสอบเสียงร้อง (Quick Inference)】\n"
             "1. กดปุ่ม [1. เลือกโฟลเดอร์ Checkpoint ของ Variance] (ไม่บังคับหากไฟล์ .ds มีค่าครบแล้ว):\n"
-            "   • ตัวอย่างโฟลเดอร์: DiffSinger/checkpoints/my_singer_var\n\n"
+            "   • ตัวอย่างโฟลเดอร์: checkpoints/my_singer_var\n\n"
             "2. กดปุ่ม [2. เลือกโฟลเดอร์ Checkpoint ของ Acoustic] (จำเป็นต้องเลือกเสมอ):\n"
-            "   • ตัวอย่างโฟลเดอร์: DiffSinger/checkpoints/my_singer_aco\n"
+            "   • ตัวอย่างโฟลเดอร์: checkpoints/my_singer_aco\n"
             "   • ระบบจะอ่านไฟล์ config.yaml ในโฟลเดอร์เพื่อตรวจเช็คคุณลักษณะเสียงอัตโนมัติ\n\n"
             "3. การกรอกชื่อผู้พูด (Speaker) และรหัสภาษา (Language Code):\n"
             "   • ชื่อผู้พูด: ต้องตรงกับชื่อโฟลเดอร์ย่อยตอนเทรน เช่น speaker_01 หรือ th_female\n"
-            "   • รหัสภาษา: หากไม่ได้แยกพจนานุกรมหลายภาษา ให้กรอก other หากใช้พจนานุกรมภาษาไทยให้กรอก th\n\n"
+            "   • รหัสภาษา: หากใช้พจนานุกรมภาษาไทยให้กรอก th\n\n"
             "4. กดปุ่ม [3. เลือกไฟล์โปรเจกต์ทดสอบ (.ds)]:\n"
-            "   • ระบบจะสแกนไฟล์ .ds ทันทีว่ามีข้อมูล dur, pitch, breathiness, energy, tension, voicing อยู่แล้วหรือไม่\n\n"
+            "   • รองรับพาธที่มีช่องว่างได้อย่างปลอดภัย (shell=False)\n\n"
             "5. กดปุ่ม [4. สังเคราะห์และเรนเดอร์ไฟล์เสียง]:\n"
-            "   • CPU และการ์ดจอ (CUDA / DirectML / ROCm / MPS) จะช่วยกันสังเคราะห์ไฟล์ .wav ออกมาในโฟลเดอร์เดียวกับไฟล์ .ds พร้อมเล่นเสียงให้ฟังอัตโนมัติ!"
+            "   • ทำงานได้ทันทีแม้ไม่มี Conda (สลับใช้ runtime / .venv / Python ระบบอัตโนมัติ)"
         )
         guide_box.insert("1.0", guide_text)
         guide_box.configure(state="disabled")
@@ -377,10 +482,10 @@ class QuickInferenceApp(ctk.CTk):
 
         self.log_box = ctk.CTkTextbox(console_frame, height=180, font=self.font, wrap="word")
         self.log_box.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
-        self.log_message(f"[DELTA SYNTH Quick Inference v{APP_VERSION}] เริ่มต้นระบบสำเร็จ! รองรับทุกฮาร์ดแวร์ (CUDA / DirectML / ROCm / MPS / CPU+GPU Hybrid)")
+        self.log_message(f"[DELTA SYNTH Quick Inference v{APP_VERSION}] เริ่มต้นระบบสำเร็จ! รองรับพาธที่มีช่องว่างและทำงานได้โดยไม่ต้องพึ่ง Conda")
 
     def log_message(self, msg: str):
-        print(msg)
+        print(msg, flush=True)
         try:
             self.log_box.insert("end", msg + "\n")
             self.log_box.see("end")
@@ -389,31 +494,27 @@ class QuickInferenceApp(ctk.CTk):
 
     def fill_example_inputs(self):
         self.spk_var.set("speaker_01")
-        self.lcode_var.set("other")
+        self.lcode_var.set("th")
         self.overpit.set(True)
         self.overdur.set(False)
-        self.status_lbl.configure(text="สถานะ: เติมค่าตัวอย่าง (speaker_01 / รหัสภาษา other / คำนวณ Pitch ใหม่) เรียบร้อยแล้ว!", text_color="#10B981")
-        self.log_message("[ตัวอย่างการกรอก] ตั้งค่า Speaker = 'speaker_01', Language = 'other', Overwrite Pitch = True")
+        self.status_lbl.configure(text="สถานะ: เติมค่าตัวอย่าง (speaker_01 / รหัสภาษา th / คำนวณ Pitch ใหม่) เรียบร้อยแล้ว!", text_color="#10B981")
+        self.log_message("[ตัวอย่างการกรอก] ตั้งค่า Speaker = 'speaker_01', Language = 'th', Overwrite Pitch = True")
 
     def select_var_ckpt(self):
-        global varckptQ
+        global varckpt_path
         varget = filedialog.askdirectory(title=self.L("getvar"), initialdir=ckpts)
         if not varget:
             return
-        os.chdir(MAIN_PATH)
-        varckpt = os.path.relpath(varget, ckpts)
-        varckptQ = f'"{varckpt}"'
+        varckpt_path = os.path.relpath(varget, ckpts).replace("\\", "/")
         self._update_path_banner()
-        self.log_message(f"[เลือก Variance Checkpoint] {varckpt}")
+        self.log_message(f"[เลือก Variance Checkpoint] {varckpt_path}")
 
     def select_aco_ckpt(self):
-        global acockptQ, bre_status, ene_status, ten_status, voc_status
+        global acockpt_path, bre_status, ene_status, ten_status, voc_status
         acoget = filedialog.askdirectory(title=self.L("getaco"), initialdir=ckpts)
         if not acoget:
             return
-        os.chdir(MAIN_PATH)
-        acockpt = os.path.relpath(acoget, ckpts)
-        acockptQ = f'"{acockpt}"'
+        acockpt_path = os.path.relpath(acoget, ckpts).replace("\\", "/")
         aco_config = os.path.join(acoget, "config.yaml")
         if os.path.exists(aco_config):
             try:
@@ -424,22 +525,24 @@ class QuickInferenceApp(ctk.CTk):
                 ten_status = bool(conf.get("use_tension_embed", False))
                 voc_status = bool(conf.get("use_voicing_embed", False))
                 self.log_message(
-                    f"[อ่านค่า Acoustic Config สำเร็จ] {acockpt} | "
+                    f"[อ่านค่า Acoustic Config สำเร็จ] {acockpt_path} | "
                     f"bre={bre_status}, ene={ene_status}, ten={ten_status}, voc={voc_status}"
                 )
             except Exception as e:
-                self.log_message(f"[คำเตือน] ไม่สามารถอ่าน config.yaml ใน {acockpt}: {e}")
+                log_warn(f"ไม่สามารถอ่าน config.yaml ใน {acockpt_path}: {e}", f"Could not read {aco_config}: {e}", code="DS-QINF-CFG")
+                self.log_message(f"[คำเตือน] ไม่สามารถอ่าน config.yaml ใน {acockpt_path}: {e}")
         else:
-            self.log_message(f"[คำเตือน] ไม่พบไฟล์ config.yaml ในโฟลเดอร์ {acoget} (กรุณาตรวจสอบว่าเลือกโฟลเดอร์หลักของ Checkpoint)")
+            log_warn(f"ไม่พบ config.yaml ใน {acoget}", f"config.yaml not found in {acoget}", code="DS-QINF-CFG404")
+            self.log_message(f"[คำเตือน] ไม่พบไฟล์ config.yaml ในโฟลเดอร์ {acoget}")
         self._update_path_banner()
 
     def _update_path_banner(self):
-        v_txt = varckptQ if varckptQ else "ยังไม่ได้เลือก"
-        a_txt = acockptQ if acockptQ else "ยังไม่ได้เลือก"
+        v_txt = varckpt_path if varckpt_path else "ยังไม่ได้เลือก"
+        a_txt = acockpt_path if acockpt_path else "ยังไม่ได้เลือก"
         self.lbl_paths.configure(text=f"พาธที่เลือก: [Variance: {v_txt}] | [Acoustic: {a_txt}]")
 
     def select_ds_file(self):
-        global dsinputQ, dslocQ, dsname2Q, postvarQ, postvardsQ, renderedQ, rendered_raw_path
+        global dsinput_path, dsloc_path, dsname2_val, postvar_val, postvards_path, rendered_raw_path
         global hasdur, haspitch, hastension, hasvoicing, hasenergy, hasbreathiness
 
         dsinput = filedialog.askopenfilename(title=self.L("getds"), filetypes=[("DS files", "*.ds"), ("All files", "*.*")])
@@ -453,6 +556,7 @@ class QuickInferenceApp(ctk.CTk):
                 data = json.load(file)
         except Exception as e:
             diag = ThaiErrorDiagnostics.analyze_error(str(e), "การอ่านไฟล์โปรเจกต์ .ds")
+            log_error(f"อ่านไฟล์ .ds ไม่สำเร็จ: {e}", f"Failed to read .ds project file: {e}", code="DS-QINF-DS")
             self.log_message(f"[ข้อผิดพลาด] {diag['title']}\nสาเหตุ: {diag['cause']}\nวิธีแก้ไข: {diag['solution']}")
             messagebox.showerror(diag["title"], f"สาเหตุ: {diag['cause']}\n\nวิธีแก้ไข:\n{diag['solution']}")
             return
@@ -485,55 +589,59 @@ class QuickInferenceApp(ctk.CTk):
                 self.log_message("  ✓ " + self.L(key_msg))
 
         self.log_message(self.L("eval2"))
-        dsinputQ = f'"{dsinput}"'
-        dsloc = os.path.dirname(dsinput)
-        dslocQ = f'"{dsloc}"'
+        dsinput_path = dsinput
+        dsloc_path = os.path.dirname(dsinput)
         dsname = os.path.basename(dsinput)
-        dsname2 = os.path.splitext(dsname)[0]
-        dsname2Q = f'"{dsname2}"'
-        postvar = dsname2 + "_var"
-        postvarQ = f'"{postvar}"'
-        postvards = os.path.join(dsloc, postvar + ".ds")
-        postvardsQ = f'"{postvards}"'
-        rendered_raw_path = os.path.join(dsloc, dsname2 + ".wav")
-        renderedQ = f'"{rendered_raw_path}"'
+        dsname2_val = os.path.splitext(dsname)[0]
+        postvar_val = dsname2_val + "_var"
+        postvards_path = os.path.join(dsloc_path, postvar_val + ".ds")
+        rendered_raw_path = os.path.join(dsloc_path, dsname2_val + ".wav")
         self.status_lbl.configure(text=f"สถานะ: โหลดไฟล์ {dsname} สำเร็จ พร้อมสังเคราะห์เสียง!", text_color="#10B981")
 
-    def _run_cli_streaming(self, cmd: str, stage_label: str) -> bool:
+    def _run_cli_streaming(self, cmd_args: List[str], stage_label: str) -> bool:
+        """Executes inference CLI with shell=False list args (100% safe for paths with spaces, no conda required)."""
         env = hw_mgr.build_execution_env(self.hw_mode_var.get())
-        if is_windows():
-            full_cmd = f'"{conda_path}" activate difftrainerA >nul && {cmd}'
-        else:
-            full_cmd = f'eval "$(conda shell.bash hook)" && "{conda_path}" activate difftrainerA && {cmd}'
-
-        self.log_message(f"[{stage_label}] คำสั่งประมวลผล: {cmd}")
+        self.log_message(f"[{stage_label}] คำสั่งประมวลผล: {cmd_args}")
+        log_info(
+            f"เริ่มขั้นตอน {stage_label}",
+            f"Running {stage_label} with shell=False: {cmd_args}",
+            code="DS-QINF-RUN",
+        )
         try:
-            with safe_chdir(diffolder):
-                proc = subprocess.Popen(
-                    full_cmd,
-                    shell=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    env=env,
+            proc = subprocess.Popen(
+                cmd_args,
+                shell=False,
+                cwd=diffolder,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+            )
+            output_lines = []
+            for line in proc.stdout:
+                clean_line = line.rstrip()
+                if clean_line:
+                    output_lines.append(clean_line)
+                    self.after(0, self.log_message, clean_line)
+            proc.wait()
+            if proc.returncode != 0:
+                err_blob = "\n".join(output_lines[-20:])
+                diag = ThaiErrorDiagnostics.analyze_error(err_blob, stage_label)
+                log_error(
+                    f"{stage_label} ล้มเหลว (Exit Code: {proc.returncode})",
+                    f"{stage_label} failed (Exit Code: {proc.returncode})",
+                    code="DS-QINF-ERR",
+                    fix_th=diag["solution"],
+                    fix_en="Inspect the inference console output and verify checkpoint/config paths.",
                 )
-                output_lines = []
-                for line in proc.stdout:
-                    clean_line = line.rstrip()
-                    if clean_line:
-                        output_lines.append(clean_line)
-                        self.after(0, self.log_message, clean_line)
-                proc.wait()
-                if proc.returncode != 0:
-                    err_blob = "\n".join(output_lines[-20:])
-                    diag = ThaiErrorDiagnostics.analyze_error(err_blob, stage_label)
-                    self.after(0, self._report_error_ui, diag)
-                    return False
-                return True
+                self.after(0, self._report_error_ui, diag)
+                return False
+            return True
         except Exception as e:
             diag = ThaiErrorDiagnostics.analyze_error(str(e), stage_label)
+            log_error(f"เกิดข้อผิดพลาดใน {stage_label}: {e}", f"Exception in {stage_label}: {e}", code="DS-QINF-EXC")
             self.after(0, self._report_error_ui, diag)
             return False
 
@@ -548,10 +656,10 @@ class QuickInferenceApp(ctk.CTk):
         messagebox.showerror(diag["title"], msg)
 
     def start_render_async(self):
-        if not acockptQ:
+        if not acockpt_path:
             messagebox.showwarning("แจ้งเตือนข้อมูลไม่ครบ", "กรุณาเลือกโฟลเดอร์ Checkpoint ของ Acoustic (ปุ่มที่ 2) ก่อนทำการเรนเดอร์เสียง")
             return
-        if not dsinputQ:
+        if not dsinput_path:
             messagebox.showwarning("แจ้งเตือนข้อมูลไม่ครบ", "กรุณาเลือกไฟล์โปรเจกต์ทดสอบ (.ds) (ปุ่มที่ 3) ก่อนทำการเรนเดอร์เสียง")
             return
 
@@ -559,9 +667,7 @@ class QuickInferenceApp(ctk.CTk):
         threading.Thread(target=self._render_worker, daemon=True).start()
 
     def _render_worker(self):
-        if os.path.exists(diffolder):
-            hw_mgr.patch_diffsinger_for_universal_hardware(diffolder)
-
+        py_exe = resolve_inference_python(MAIN_PATH, env_name="difftrainerA")
         spkname = self.spk_var.get().strip()
         langname = self.lcode_var.get().strip()
         pdur = self.overdur.get()
@@ -571,64 +677,75 @@ class QuickInferenceApp(ctk.CTk):
         pten = self.overten.get()
         pvoc = self.overvoc.get()
 
-        if varckptQ != "":
-            cmd1 = ["python", "scripts/infer.py", "variance", dsinputQ, "--exp", varckptQ]
-            if spkname:
-                cmd1.extend(["--spk", spkname])
-            if langname:
-                cmd1.extend(["--lang", langname])
-            cmd1.extend(["--out", dslocQ, "--title", postvarQ])
-
+        if varckpt_path != "":
+            predict_flags: List[str] = []
             if pdur:
-                cmd1.extend(["--predict", "dur"])
+                predict_flags.append("dur")
             if ppit:
-                cmd1.extend(["--predict", "pitch"])
+                predict_flags.append("pitch")
             if pbre:
-                cmd1.extend(["--predict", "breathiness"])
+                predict_flags.append("breathiness")
             if prene:
-                cmd1.extend(["--predict", "energy"])
+                predict_flags.append("energy")
             if pten:
-                cmd1.extend(["--predict", "tension"])
+                predict_flags.append("tension")
             if pvoc:
-                cmd1.extend(["--predict", "voicing"])
+                predict_flags.append("voicing")
 
-            any_selected = any([pdur, ppit, pbre, prene, pten, pvoc])
+            any_selected = bool(predict_flags)
             if any_selected and not pbre and bre_status and not hasbreathiness:
-                cmd1.extend(["--predict", "breathiness"])
+                predict_flags.append("breathiness")
             if any_selected and not prene and ene_status and not hasenergy:
-                cmd1.extend(["--predict", "energy"])
+                predict_flags.append("energy")
             if any_selected and not pten and ten_status and not hastension:
-                cmd1.extend(["--predict", "tension"])
+                predict_flags.append("tension")
             if any_selected and not pvoc and voc_status and not hasvoicing:
-                cmd1.extend(["--predict", "voicing"])
+                predict_flags.append("voicing")
 
+            cmd1 = build_infer_command(
+                "variance",
+                dsinput_path,
+                varckpt_path,
+                dsloc_path,
+                postvar_val,
+                spk_name=spkname,
+                lang_name=langname,
+                predict_flags=predict_flags,
+                python_exe=py_exe,
+                diffsinger_dir=diffolder,
+            )
             self.after(0, self.log_message, self.L("inf1"))
-            ok1 = self._run_cli_streaming(" ".join(cmd1), "การอนุมานความแปรปรวน (Variance Inference)")
-            if not ok1:
+            if not self._run_cli_streaming(cmd1, "การอนุมานความแปรปรวน (Variance Inference)"):
                 return
 
-            cmd2 = ["python", "scripts/infer.py", "acoustic", postvardsQ, "--exp", acockptQ]
-            if spkname:
-                cmd2.extend(["--spk", spkname])
-            if langname:
-                cmd2.extend(["--lang", langname])
-            cmd2.extend(["--out", dslocQ, "--title", dsname2Q])
-
+            cmd2 = build_infer_command(
+                "acoustic",
+                postvards_path,
+                acockpt_path,
+                dsloc_path,
+                dsname2_val,
+                spk_name=spkname,
+                lang_name=langname,
+                python_exe=py_exe,
+                diffsinger_dir=diffolder,
+            )
             self.after(0, self.log_message, self.L("inf2"))
-            ok2 = self._run_cli_streaming(" ".join(cmd2), "การสังเคราะห์เนื้อเสียง (Acoustic Inference)")
-            if not ok2:
+            if not self._run_cli_streaming(cmd2, "การสังเคราะห์เนื้อเสียง (Acoustic Inference)"):
                 return
         else:
-            cmd3 = ["python", "scripts/infer.py", "acoustic", dsinputQ, "--exp", acockptQ]
-            if spkname:
-                cmd3.extend(["--spk", spkname])
-            if langname:
-                cmd3.extend(["--lang", langname])
-            cmd3.extend(["--out", dslocQ, "--title", dsname2Q])
-
+            cmd3 = build_infer_command(
+                "acoustic",
+                dsinput_path,
+                acockpt_path,
+                dsloc_path,
+                dsname2_val,
+                spk_name=spkname,
+                lang_name=langname,
+                python_exe=py_exe,
+                diffsinger_dir=diffolder,
+            )
             self.after(0, self.log_message, self.L("inf2"))
-            ok3 = self._run_cli_streaming(" ".join(cmd3), "การสังเคราะห์เนื้อเสียง (Acoustic Inference)")
-            if not ok3:
+            if not self._run_cli_streaming(cmd3, "การสังเคราะห์เนื้อเสียง (Acoustic Inference)"):
                 return
 
         self.after(0, lambda: self.status_lbl.configure(text=f"สังเคราะห์เสียงเสร็จสมบูรณ์! บันทึกที่: {rendered_raw_path}", text_color="#10B981"))

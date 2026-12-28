@@ -1,8 +1,8 @@
 # ==============================================================================
 # File Name: python-app.yml
-# Version: 1.4
+# Version: 1.5
 # Target Folder: .github/workflows/
-# Purpose: Production-ready cross-platform CI workflow for Python lint, syntax, notebook, config, and integrity tests.
+# Purpose: Production-ready cross-platform CI workflow for Python lint, syntax, notebook, recursive YAML config, batch ASCII, and unit/integrity tests.
 # Credits: Made And Checked By DELTA SYNTH & All Agentic AI
 # Original by: GitHub Actions Python Workflow Template
 # ==============================================================================
@@ -37,7 +37,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.12"]
+        python-version: ["3.10", "3.12", "3.13"]
 
     steps:
       - name: Checkout Repository
@@ -57,16 +57,37 @@ jobs:
 
       - name: Compile-Check Core Python Scripts
         run: |
-          python -m py_compile app.py auto_pipeline.py AutoDsDict.py diffsinger_enhancer.py fix_diffsinger_pc.py run_thai_finetune.py scripts/binarize.py scripts/train.py scripts/export.py scripts/vocode.py scripts/pack_voicebank_dragdrop.py
+          python -m py_compile \
+            app.py \
+            auto_pipeline.py \
+            AutoDsDict.py \
+            delta_core.py \
+            diffsinger_enhancer.py \
+            difftrainer.py \
+            fix_diffsinger_pc.py \
+            quickinference.py \
+            run_thai_finetune.py \
+            scripts/binarize.py \
+            scripts/drop_spk.py \
+            scripts/export.py \
+            scripts/infer.py \
+            scripts/pack_singer_ckpt.py \
+            scripts/train.py \
+            scripts/train_folder_batch.py \
+            scripts/vocode.py \
+            utils/bilingual_logger.py \
+            utils/hparams.py \
+            utils/hybrid_engine.py \
+            utils/multiprocess_utils.py
 
       - name: Lint Critical Errors with Flake8
         run: |
-          # Fail build on Python syntax errors or undefined names
-          flake8 . --exclude=runtime,.git,__pycache__,.tmp.driveupload --count --select=E9,F63,F7,F82 --show-source --statistics
+          # Fail build on Python syntax errors or undefined names (exclude archives & scratch dirs)
+          flake8 . --exclude=runtime,.git,__pycache__,.tmp.driveupload,AI_Agent_Commands_And_Archive,.agents --count --select=E9,F63,F7,F82 --show-source --statistics
           # Report style metrics as non-blocking warnings
-          flake8 . --exclude=runtime,.git,__pycache__,.tmp.driveupload --count --exit-zero --max-complexity=15 --max-line-length=127 --statistics
+          flake8 . --exclude=runtime,.git,__pycache__,.tmp.driveupload,AI_Agent_Commands_And_Archive,.agents --count --exit-zero --max-complexity=15 --max-line-length=127 --statistics
 
-      - name: Run Repository Integrity Tests
+      - name: Run Lightweight Unit & Repository Integrity Tests
         run: |
           if [ -d tests ]; then
             pytest tests/ -v --tb=short
@@ -75,7 +96,7 @@ jobs:
           fi
 
   validate-notebooks-and-configs:
-    name: Validate Notebooks, YAML & Batch ASCII
+    name: Validate Notebooks, Recursive YAML & Batch ASCII
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -83,40 +104,55 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
+      - name: Set up Python 3.13
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - name: Install PyYAML
         run: pip install pyyaml
 
-      - name: Validate Colab Notebooks, YAML Configs & Batch Files
+      - name: Validate Colab Notebooks, Recursive YAML Configs & Batch Files
         run: |
           python - <<'PY'
-          import json, pathlib, warnings, yaml
+          import json, pathlib, re, warnings, yaml
 
           warnings.simplefilter("error", SyntaxWarning)
           root = pathlib.Path(".")
 
-          # 1. Validate root Jupyter notebooks
-          for nb_path in sorted(root.glob("*.ipynb")):
+          # 1. Validate active Jupyter notebooks (excluding archive dir)
+          for nb_path in sorted(root.rglob("*.ipynb")):
+              if "AI_Agent_Commands_And_Archive" in nb_path.parts or ".agents" in nb_path.parts:
+                  continue
               nb = json.loads(nb_path.read_text(encoding="utf-8"))
               assert nb.get("nbformat", 0) >= 4, f"Invalid nbformat in {nb_path}"
               for idx, cell in enumerate(nb.get("cells", [])):
                   if cell.get("cell_type") == "code":
+                      src_lines = cell.get("source", [])
+                      for line in src_lines:
+                          if "#@param" in line:
+                              m = re.search(r"#@param\s*\{[^}]*\}(.*)$", line)
+                              assert m is not None and m.group(1).strip() == "", (
+                                  f"Malformed #@param in {nb_path}:cell_{idx}: {line!r}"
+                              )
                       lines = [
-                          ln for ln in cell.get("source", [])
+                          ln for ln in src_lines
                           if not ln.lstrip().startswith(("!", "%"))
                       ]
                       compile("".join(lines), f"{nb_path}:cell_{idx}", "exec")
               print(f"[OK] Notebook valid: {nb_path}")
 
-          # 2. Validate YAML files
-          for pattern in ("configs/*.yaml", "configs/*.yml", ".github/workflows/*.yml"):
-              for yml_path in sorted(root.glob(pattern)):
-                  yaml.safe_load(yml_path.read_text(encoding="utf-8"))
-                  print(f"[OK] YAML valid: {yml_path}")
+          # 2. Validate YAML files recursively across configs/** and .github/workflows/*.yml
+          yaml_paths = [
+              *sorted((root / "configs").rglob("*.yaml")),
+              *sorted((root / "configs").rglob("*.yml")),
+              *sorted((root / ".github" / "workflows").glob("*.yml")),
+          ]
+          assert yaml_paths, "No YAML files discovered"
+          for yml_path in yaml_paths:
+              parsed = yaml.safe_load(yml_path.read_text(encoding="utf-8"))
+              assert isinstance(parsed, dict), f"YAML root must be a mapping: {yml_path}"
+              print(f"[OK] YAML valid: {yml_path}")
 
           # 3. Validate Batch files are 100% ASCII (AGENT.md Rule 5)
           for bat_path in sorted(root.glob("*.bat")):

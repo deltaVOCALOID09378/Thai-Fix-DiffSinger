@@ -31,7 +31,7 @@ matplotlib.use('Agg')
 
 class AcousticDataset(BaseDataset):
     def __init__(self, prefix, preload=False):
-        super(AcousticDataset, self).__init__(prefix, hparams['dataset_size_key'], preload)
+        super(AcousticDataset, self).__init__(prefix, hparams.get('dataset_size_key', 'lengths'), preload)
         self.required_variances = {}  # key: variance name, value: padding value
         if hparams.get('use_energy_embed', False):
             self.required_variances['energy'] = 0.0
@@ -42,10 +42,10 @@ class AcousticDataset(BaseDataset):
         if hparams.get('use_tension_embed', False):
             self.required_variances['tension'] = 0.0
 
-        self.need_key_shift = hparams.get('use_key_shift_embed', False)
-        self.need_speed = hparams.get('use_speed_embed', False)
-        self.need_spk_id = hparams.get('use_spk_id', False)
-        self.need_lang_id = hparams.get('use_lang_id', False)
+        self.need_key_shift = bool(hparams.get('use_key_shift_embed', False))
+        self.need_speed = bool(hparams.get('use_speed_embed', False))
+        self.need_spk_id = bool(hparams.get('use_spk_id', False))
+        self.need_lang_id = bool(hparams.get('use_lang_id', False))
 
     def collater(self, samples):
         batch = super().collater(samples)
@@ -83,6 +83,8 @@ class AcousticTask(BaseTask):
         assert self.diffusion_type in ['ddpm', 'reflow'], (
             f"| [ERROR] Unknown diffusion type / ไม่รู้จักรูปแบบ Diffusion นี้: {self.diffusion_type}"
         )
+        self.use_spk_id = bool(hparams.get('use_spk_id', False))
+        self.use_lang_id = bool(hparams.get('use_lang_id', False))
         self.use_shallow_diffusion = hparams.get('use_shallow_diffusion', False)
         if self.use_shallow_diffusion:
             self.shallow_args = hparams['shallow_diffusion_args']
@@ -177,8 +179,8 @@ class AcousticTask(BaseTask):
         key_shift = sample.get('key_shift')
         speed = sample.get('speed')
 
-        spk_embed_id = sample['spk_ids'] if hparams.get('use_spk_id', False) else None
-        languages = sample['languages'] if hparams.get('use_lang_id', False) else None
+        spk_embed_id = sample.get('spk_ids') if self.use_spk_id else None
+        languages = sample.get('languages') if self.use_lang_id else None
 
         output: ShallowDiffusionOutput = self.model(
             txt_tokens, mel2ph=mel2ph, f0=f0, **variances,

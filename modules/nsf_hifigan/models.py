@@ -9,6 +9,7 @@ from lightning.pytorch.utilities.rank_zero import rank_zero_info
 from torch.nn import Conv1d, ConvTranspose1d
 from torch.nn.utils import weight_norm, remove_weight_norm
 
+from utils import safe_torch_load
 from .env import AttrDict
 from .utils import init_weights, get_padding
 
@@ -25,7 +26,7 @@ def load_model(model_path: pathlib.Path):
 
     generator = Generator(h)
 
-    cp_dict = torch.load(model_path, map_location='cpu')
+    cp_dict = safe_torch_load(model_path, map_location='cpu')
     generator.load_state_dict(cp_dict['generator'])
     generator.eval()
     generator.remove_weight_norm()

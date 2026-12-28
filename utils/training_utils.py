@@ -385,8 +385,8 @@ class DsTensorBoardLogger(TensorBoardLogger):
         if rank_zero_only.rank == 0:
             super().finalize(status)
         elif hasattr(self, "_all_rank_experiment") and self._all_rank_experiment is not None:
-            self.all_rank_experiment.flush()
-            self.all_rank_experiment.close()
+            self._all_rank_experiment.flush()
+            self._all_rank_experiment.close()
 
     def __getstate__(self):
         state = super().__getstate__()
@@ -394,11 +394,34 @@ class DsTensorBoardLogger(TensorBoardLogger):
             del state["_all_rank_experiment"]
         return state
 
+
+def normalize_strategy_config(strategy=None) -> Dict:
+    """Normalize pl_trainer_strategy into a dict containing a 'name' key.
+
+    Supports ``None`` -> ``{"name": "auto"}``, strings such as ``"auto"`` or
+    ``"ddp"`` -> ``{"name": strategy}``, and dicts (copied without mutating caller).
+    """
+    if strategy is None:
+        return {"name": "auto"}
+    if isinstance(strategy, str):
+        name = strategy.strip() or "auto"
+        return {"name": name}
+    if isinstance(strategy, dict):
+        normalized = dict(strategy)
+        if not normalized.get("name"):
+            normalized["name"] = "auto"
+        return normalized
+    raise TypeError(
+        f"Unsupported pl_trainer_strategy type: {type(strategy).__name__}. "
+        "Expected a dict (e.g. {'name': 'auto'}) or string (e.g. 'auto')."
+    )
+
+
 def get_strategy(
     devices="auto",
     num_nodes=1,
     accelerator="auto",
-    strategy={"name": "auto"},
+    strategy=None,
     precision=None,
 ):
     from lightning.fabric.utilities.device_parser import _determine_root_gpu_device
@@ -408,6 +431,11 @@ def get_strategy(
     from lightning.pytorch.strategies import Strategy, SingleDeviceStrategy, StrategyRegistry
     from lightning.pytorch.trainer.connectors import accelerator_connector
     from lightning.pytorch.utilities.rank_zero import rank_zero_warn
+
+    if isinstance(strategy, Strategy):
+        return strategy
+    strategy = normalize_strategy_config(strategy)
+
     class _DsAcceleratorConnector(accelerator_connector._AcceleratorConnector):
         def __init__(self) -> None:
             getattr(accelerator_connector, '_register_external_accelerators_and_strategies', lambda: None)()

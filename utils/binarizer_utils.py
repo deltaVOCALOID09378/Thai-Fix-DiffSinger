@@ -5,6 +5,7 @@
 # Version: 2.0 (Restored & Hardened for Thai-Fix-DiffSinger)
 # Credits: Made And Checked By DELTA SYNTH & Gemini AI
 # ==============================================================================
+import threading
 from typing import Union
 
 import librosa
@@ -17,6 +18,7 @@ from utils.decomposed_waveform import DecomposedWaveform
 from utils.pitch_utils import interp_f0
 
 _STFT_CACHE = {}
+_STFT_CACHE_LOCK = threading.Lock()
 
 
 def get_mel_torch(
@@ -30,11 +32,13 @@ def get_mel_torch(
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
     device_str = str(device)
     cache_key = (samplerate, num_mel_bins, fft_size, win_size, hop_size, fmin, fmax, device_str)
-    if cache_key not in _STFT_CACHE:
-        _STFT_CACHE[cache_key] = STFT(
-            samplerate, num_mel_bins, fft_size, win_size, hop_size, fmin, fmax, device=device
-        )
-    stft = _STFT_CACHE[cache_key]
+    with _STFT_CACHE_LOCK:
+        stft = _STFT_CACHE.get(cache_key)
+        if stft is None:
+            stft = STFT(
+                samplerate, num_mel_bins, fft_size, win_size, hop_size, fmin, fmax, device=device
+            )
+            _STFT_CACHE[cache_key] = stft
     with torch.no_grad():
         wav_np = np.asarray(waveform, dtype=np.float32)
         wav_torch = torch.from_numpy(wav_np).to(device)

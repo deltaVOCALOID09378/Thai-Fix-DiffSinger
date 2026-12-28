@@ -7,13 +7,26 @@ import types
 from collections import OrderedDict
 from fnmatch import fnmatch
 
-import numpy as np
-import torch
-import torch.nn.functional as F
-
-from basics.base_module import CategorizedModule
 from utils.hparams import hparams
-from utils.training_utils import get_latest_checkpoint_path
+
+try:
+    import numpy as np
+except ModuleNotFoundError:  # pragma: no cover - lightweight non-ML environments
+    np = None  # type: ignore[assignment]
+
+try:
+    import torch
+    import torch.nn.functional as F
+    from basics.base_module import CategorizedModule
+except ModuleNotFoundError:  # pragma: no cover - lightweight non-ML environments
+    torch = None  # type: ignore[assignment]
+    F = None  # type: ignore[assignment]
+    CategorizedModule = None  # type: ignore[assignment]
+
+try:
+    from utils.training_utils import get_latest_checkpoint_path
+except ModuleNotFoundError:  # pragma: no cover - lightweight non-ML environments
+    get_latest_checkpoint_path = None  # type: ignore[assignment]
 
 
 def tensors_to_scalars(metrics):
@@ -164,6 +177,24 @@ def filter_kwargs(dict_to_filter, kwarg_obj):
     return filtered_dict
 
 
+def safe_torch_load(path, map_location='cpu'):
+    """Load a PyTorch checkpoint safely on PyTorch 2.6+ and legacy PyTorch versions.
+
+    PyTorch 2.6 changed the default of ``weights_only`` to ``True``, which rejects
+    checkpoints containing Path/numpy/metadata objects. This helper tries
+    ``weights_only=False`` first and falls back to the legacy signature if
+    ``weights_only`` is unsupported.
+    """
+    global torch
+    if torch is None:
+        import torch as _torch
+        torch = _torch
+    try:
+        return torch.load(path, map_location=map_location, weights_only=False)
+    except TypeError:
+        return torch.load(path, map_location=map_location)
+
+
 def load_ckpt(
         cur_model, ckpt_base_dir, ckpt_steps=None,
         prefix_in_ckpt='model', exclude_key_patterns=None, key_in_ckpt='state_dict',
@@ -192,7 +223,7 @@ def load_ckpt(
         )
     assert len(checkpoint_path) > 0, f'| ckpt not found in {ckpt_base_dir}.'
     checkpoint_path = checkpoint_path[-1]
-    ckpt_loaded = torch.load(checkpoint_path, map_location=device)
+    ckpt_loaded = safe_torch_load(checkpoint_path, map_location=device)
     if isinstance(cur_model, CategorizedModule):
         cur_model.check_category(ckpt_loaded.get('category'))
     if key_in_ckpt is None:

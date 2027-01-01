@@ -165,7 +165,6 @@ class LabelList:
                 nxt.start -= shift
 
     def to_midi_strings(self, x, fs, split_pos, pitch='parselmouth', time_step=0.005, f0_min=40, f0_max=1100, voicing_threshold=0.45, cents=False): 
-        global pauses
         pps = 1 / time_step
         f0 = pitch
         if isinstance(pitch, str):
@@ -213,7 +212,6 @@ class LabelList:
         return ' '.join(note_seq), ' '.join(map(lambda x : str(round(x, 12)), note_dur))
 
     def detect_breath(self, x, fs, time_step=0.005, f0_min=40, f0_max=1100, voicing_threshold=0.6, window=0.05, min_len=0.1, min_db=-60, min_centroid=2000):
-        global pauses
         sound = pm.Sound(x, sampling_frequency=fs)
         f0 = get_pitch(x, fs, time_step=time_step, f0_min=f0_min, f0_max=f0_max, voicing_threshold=voicing_threshold) 
         hop_size = int(time_step * fs)
@@ -367,7 +365,6 @@ class LabelList:
         else: return deepcopy(self) 
 
     def segment_label(self, max_length = 15, max_silences = 0, length_relax=0.1): 
-        global pauses
         labels = []
         pau_pos = []
         for i in range(len(self.labels)):

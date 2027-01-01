@@ -1,8 +1,8 @@
 import pathlib
 
-import torch
 import yaml
 
+from utils import safe_torch_load
 from .nets import CascadedNet
 
 
@@ -30,6 +30,6 @@ def load_sep_model(model_path, device='cpu'):
         is_mono=args.is_mono
     )
     model.to(device)
-    model.load_state_dict(torch.load(model_path, map_location='cpu'))
+    model.load_state_dict(safe_torch_load(model_path, map_location='cpu'))
     model.eval()
     return model

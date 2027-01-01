@@ -1,10 +1,18 @@
 # -*- coding: utf-8 -*-
+# ==============================================================================
+# File Name: delta_core.py
+# Version: 3.1
+# Target Folder: root/
+# Purpose: Universal Hardware & Local System Core (Zero-Sprawl Path Manager, Diagnostics & Tutorial Guide).
+# Credits: Made And Checked By DELTA SYNTH & All Agentic AI
+# Original by: DELTA SYNTH
+# ==============================================================================
 """
 DELTA SYNTH — DiffSinger AI Training Studio (Universal Hardware & Local System Core)
-Version: 3.0.0
+Version: 3.1.0
 Architecture:
   1. HardwareAccelerator: Multi-Backend Compute Engine (CUDA, DirectML, ROCm/HIP, MPS, XPU, CPU+GPU Hybrid)
-  2. LocalPathManager: Deterministic Local DiffSinger Directory & Tool Path Orchestrator
+  2. LocalPathManager: Deterministic Local DiffSinger Directory & Tool Path Orchestrator (Zero-Sprawl)
   3. ThaiErrorDiagnostics: Comprehensive Thai Error Root-Cause & Auto-Remedy Engine
   4. ThaiTutorialGuide: Detailed Thai Usage Manual & Field-by-Field Input Examples
 """
@@ -23,10 +31,21 @@ from contextlib import contextmanager
 from datetime import datetime
 
 APP_NAME = "DELTA SYNTH — DiffSinger AI Training Studio"
-APP_VERSION = "3.0.0"
-APP_RELEASE_DATE = "2026-10-22"
+APP_VERSION = "3.1.0"
+APP_RELEASE_DATE = "2026-12-16"
 
 MAIN_PATH = os.path.abspath(os.path.dirname(__file__))
+if MAIN_PATH not in sys.path:
+    sys.path.insert(0, MAIN_PATH)
+
+from utils.bilingual_logger import (
+    ensure_utf8_stdio,
+    log_error,
+    log_info,
+    log_warn,
+)
+
+ensure_utf8_stdio()
 
 
 def is_windows() -> bool:
@@ -61,8 +80,8 @@ def safe_chdir(target_path: str):
 
 class LocalPathManager:
     """
-    ระบบบริหารจัดการและระบุโฟลเดอร์สำหรับ Local DiffSinger AI อย่างครบวงจร
-    ป้องกันปัญหา Path ผิดพลาด, โฟลเดอร์หาย, หรือ Working Directory ค้างในโฟลเดอร์ย่อย
+    ระบบบริหารจัดการและระบุโฟลเดอร์สำหรับ Local DiffSinger AI อย่างครบวงจร (Zero-Sprawl)
+    ตรวจจับรากโปรเจกต์ DiffSinger โดยอัตโนมัติ ไม่สร้างโฟลเดอร์ DiffSinger/ ซ้อน และไม่แก้ไขไฟล์ใน configs/
     """
 
     def __init__(self, base_path: str = MAIN_PATH):
@@ -74,8 +93,19 @@ class LocalPathManager:
         self.backup_dir = os.path.join(self.base_path, "backups", "raw_data_backup")
         self.logs_dir = os.path.join(self.base_path, "logs")
 
-        # Tool directories
-        self.diffsinger_dir = os.path.join(self.base_path, "DiffSinger")
+        # Detect repo root = DiffSinger root cleanly (never create nested DiffSinger/ sprawl)
+        has_root_ds = (
+            os.path.isdir(os.path.join(self.base_path, "scripts"))
+            and os.path.isdir(os.path.join(self.base_path, "configs"))
+        )
+        nested_ds = os.path.join(self.base_path, "DiffSinger")
+        if has_root_ds:
+            self.diffsinger_dir = self.base_path
+        elif os.path.isdir(os.path.join(nested_ds, "scripts")):
+            self.diffsinger_dir = nested_ds
+        else:
+            self.diffsinger_dir = self.base_path
+
         self.diffsinger_data_dir = os.path.join(self.diffsinger_dir, "data")
         self.diffsinger_ckpts_dir = os.path.join(self.diffsinger_dir, "checkpoints")
         self.diffsinger_configs_dir = os.path.join(self.diffsinger_dir, "configs")
@@ -88,17 +118,36 @@ class LocalPathManager:
         self.some_dir = os.path.join(self.base_path, "SOME")
         self.openutau_export_dir = os.path.join(self.base_path, "exported_singers")
 
-        # Key configuration files
+        # Key configuration files (configs/*.yaml are IMMUTABLE read-only bases)
         self.guisettings_file = os.path.join(self.assets_dir, "guisettings.yaml")
         self.theme_file = os.path.join(self.assets_dir, "ds_gui.json")
         self.db_converter_config_file = os.path.join(self.base_path, "db_converter_config.yaml")
         self.langloader_file = os.path.join(self.diffsinger_dicts_dir, "langloader.yaml")
-        self.merged_file = os.path.join(self.diffsinger_dicts_dir, "merged.yaml")
-        self.custom_dict_file = os.path.join(self.diffsinger_dicts_dir, "custom_dict.txt")
+        self.merged_file = os.path.join(self.diffsinger_dicts_dir, "merge_list.yaml")
+        self.custom_dict_file = os.path.join(self.diffsinger_dicts_dir, "thai_dict.txt")
         self.acoustic_config_file = os.path.join(self.diffsinger_configs_dir, "acoustic.yaml")
         self.variance_config_file = os.path.join(self.diffsinger_configs_dir, "variance.yaml")
         self.base_config_file = os.path.join(self.diffsinger_configs_dir, "base.yaml")
         self.lang_sample_json = os.path.join(self.converter_dir, "lang.sample.json")
+
+    @staticmethod
+    def sanitize_project_name(project_name: str) -> str:
+        cleaned = re.sub(r'[\\/*?:"<>|\s]+', "_", (project_name or "").strip()).strip("._")
+        return cleaned or "default_project"
+
+    def get_project_config_path(self, project_name: str, mode: str) -> str:
+        """Returns Tier-2 per-project config path: data/<project>/config_{acoustic,variance}.yaml."""
+        safe_proj = self.sanitize_project_name(project_name)
+        norm_mode = "variance" if str(mode).lower().startswith("var") else "acoustic"
+        proj_dir = os.path.join(self.diffsinger_data_dir, safe_proj)
+        os.makedirs(proj_dir, exist_ok=True)
+        return os.path.join(proj_dir, f"config_{norm_mode}.yaml")
+
+    def get_project_binary_dir(self, project_name: str, mode: str) -> str:
+        """Returns mode-separated binary dir: data/<project>/binary_{acoustic,variance}."""
+        safe_proj = self.sanitize_project_name(project_name)
+        norm_mode = "variance" if str(mode).lower().startswith("var") else "acoustic"
+        return os.path.join(self.diffsinger_data_dir, safe_proj, f"binary_{norm_mode}")
 
     def resolve_conda_path(self) -> str:
         """ค้นหาพาธของ Conda ในระบบอย่างแม่นยำ รองรับทั้ง Miniconda ในโปรเจกต์และในระบบ"""
@@ -138,29 +187,17 @@ class LocalPathManager:
 
     def ensure_all_directories(self) -> dict:
         """
-        สร้างและตรวจสอบโครงสร้างโฟลเดอร์และไฟล์ตั้งต้นทั้งหมดของระบบ Local DiffSinger AI
-        คืนค่ารายงานสถานะภาษาไทยเพื่อแสดงใน UI
+        ตรวจสอบและสร้างเฉพาะโฟลเดอร์ Runtime ที่จำเป็น (data/, checkpoints/, logs/, assets/)
+        ไม่สร้างโฟลเดอร์ DiffSinger/ ซ้อน และไม่เขียน/แก้ไขไฟล์ภายใน configs/ หรือ dictionaries/
         """
         created_dirs = []
         created_files = []
 
         required_dirs = [
             self.assets_dir,
-            self.strings_dir,
-            self.raw_data_dir,
-            self.diffsinger_db_dir,
-            self.backup_dir,
             self.logs_dir,
-            self.diffsinger_dir,
             self.diffsinger_data_dir,
             self.diffsinger_ckpts_dir,
-            self.diffsinger_configs_dir,
-            self.diffsinger_dicts_dir,
-            self.diffsinger_scripts_dir,
-            self.rmvpe_dir,
-            self.some_ckpt_dir,
-            self.converter_dir,
-            self.some_dir,
             self.openutau_export_dir,
         ]
 
@@ -169,7 +206,7 @@ class LocalPathManager:
                 os.makedirs(d, exist_ok=True)
                 created_dirs.append(os.path.relpath(d, self.base_path))
 
-        # 1. Ensure guisettings.yaml defaults to Thai (TH-th)
+        # Ensure guisettings.yaml defaults to Thai (TH-th) without touching tracked configs/
         if not os.path.exists(self.guisettings_file):
             default_gui = {
                 "lang": "TH-th",
@@ -182,217 +219,10 @@ class LocalPathManager:
                 yaml.dump(default_gui, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
             created_files.append("assets/guisettings.yaml")
 
-        # 2. Ensure db_converter_config.yaml
-        if not os.path.exists(self.db_converter_config_file):
-            converter_config = {
-                "use_cents": True,
-                "time_step": 0.005,
-                "f0_min": 40,
-                "f0_max": 1200,
-                "audio_sample_rate": 44100,
-                "voicing_treshold_midi": 0.45,
-                "voicing_treshold_breath": 0.6,
-                "breath_window_size": 0.05,
-                "breath_min_length": 0.1,
-                "breath_db_threshold": -60,
-                "breath_centroid_treshold": 2000,
-                "max-length-relaxation-factor": 0.1,
-                "pitch-extractor": "parselmouth",
-                "write_label": "htk",
-            }
-            with open(self.db_converter_config_file, "w", encoding="utf-8") as f:
-                yaml.dump(converter_config, f, default_flow_style=False, sort_keys=False)
-            created_files.append("db_converter_config.yaml")
-
-        # 3. Ensure DiffSinger/dictionaries/langloader.yaml & merged.yaml & custom_dict.txt
-        if not os.path.exists(self.custom_dict_file):
-            sample_phonemes = [
-                "a\ta", "i\ti", "u\tu", "e\te", "o\to",
-                "k\tk", "kh\tkh", "ng\tng", "ch\tch", "s\ts",
-                "t\tt", "th\tth", "n\tn", "p\tp", "ph\tph",
-                "m\tm", "y\ty", "r\tr", "l\tl", "w\tw", "h\th",
-            ]
-            with open(self.custom_dict_file, "w", encoding="utf-8") as f:
-                f.write("\n".join(sample_phonemes) + "\n")
-            created_files.append("DiffSinger/dictionaries/custom_dict.txt")
-
-        if not os.path.exists(self.merged_file):
-            default_merged = {
-                "merged_phoneme_groups": [
-                    ["a", "th/a", "en/aa"],
-                    ["i", "th/i", "en/iy"],
-                    ["u", "th/u", "en/uw"],
-                    ["e", "th/e", "en/eh"],
-                    ["o", "th/o", "en/ow"],
-                ]
-            }
-            with open(self.merged_file, "w", encoding="utf-8") as f:
-                yaml.dump(default_merged, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
-            created_files.append("DiffSinger/dictionaries/merged.yaml")
-
-        if not os.path.exists(self.langloader_file):
-            default_langloader = {
-                "dictionaries": {
-                    "th": "dictionaries/thai_dict.txt",
-                    "en": "dictionaries/arpasing_dict.txt",
-                    "ja": "dictionaries/japanese_dict.txt",
-                },
-                "extra_phonemes": ["AP", "SP", "pau", "sil", "br"],
-                "merge_list": "merged.yaml",
-            }
-            with open(self.langloader_file, "w", encoding="utf-8") as f:
-                yaml.dump(default_langloader, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
-            created_files.append("DiffSinger/dictionaries/langloader.yaml")
-
-        # 4. Ensure default DiffSinger configs if not yet downloaded
-        if not os.path.exists(self.base_config_file):
-            default_base = {
-                "audio_sample_rate": 44100,
-                "hop_size": 512,
-                "fft_size": 2048,
-                "win_size": 2048,
-                "f0_min": 40,
-                "f0_max": 1600,
-                "pe": "rmvpe",
-                "pe_ckpt": "checkpoints/rmvpe/model.pt",
-                "vocoder": "NsfHifiGAN",
-                "vocoder_ckpt": "checkpoints/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02/model.ckpt",
-            }
-            with open(self.base_config_file, "w", encoding="utf-8") as f:
-                yaml.dump(default_base, f, default_flow_style=False, sort_keys=False)
-            created_files.append("DiffSinger/configs/base.yaml")
-
-        if not os.path.exists(self.acoustic_config_file):
-            default_aco = {
-                "base_config": ["configs/base.yaml"],
-                "task_cls": "training.acoustic_task.AcousticTask",
-                "audio_sample_rate": 44100,
-                "hop_size": 512,
-                "binary_data_dir": "checkpoints/acoustic/binary",
-                "datasets": [],
-                "dictionaries": {"other": "dictionaries/custom_dict.txt"},
-                "extra_phonemes": ["AP", "SP", "pau"],
-                "merged_phoneme_groups": [],
-                "num_spk": 1,
-                "use_spk_id": False,
-                "num_lang": 1,
-                "use_lang_id": False,
-                "main_loss_type": "l1",
-                "diff_accelerator": "unipc",
-                "hnsep": "world",
-                "use_key_shift_embed": True,
-                "use_speed_embed": True,
-                "use_energy_embed": False,
-                "use_breathiness_embed": False,
-                "use_tension_embed": False,
-                "use_voicing_embed": False,
-                "augmentation_args": {
-                    "random_pitch_shifting": {"enabled": True, "range": [-5.0, 5.0], "scale": 0.75},
-                    "random_time_stretching": {"enabled": True, "range": [0.5, 2.0], "scale": 0.75},
-                },
-                "backbone_type": "lynxnet",
-                "backbone_args": {
-                    "num_channels": 1024,
-                    "num_layers": 6,
-                    "kernel_size": 31,
-                    "dropout_rate": 0.0,
-                    "strong_cond": True,
-                    "dilation_cycle_length": 4,
-                },
-                "tension_smooth_width": 0.06,
-                "voicing_smooth_width": 0.06,
-                "breathiness_smooth_width": 0.06,
-                "energy_smooth_width": 0.06,
-                "max_batch_size": 9,
-                "val_check_interval": 2000,
-                "max_updates": 160000,
-                "num_sanity_val_steps": 1,
-                "pl_trainer_accelerator": "auto",
-                "pl_trainer_devices": "auto",
-                "pl_trainer_precision": "16-mixed",
-                "ds_workers": max(2, min(8, (os.cpu_count() or 4) // 2)),
-            }
-            with open(self.acoustic_config_file, "w", encoding="utf-8") as f:
-                yaml.dump(default_aco, f, default_flow_style=False, sort_keys=False)
-            created_files.append("DiffSinger/configs/acoustic.yaml")
-
-        if not os.path.exists(self.variance_config_file):
-            default_var = {
-                "base_config": ["configs/base.yaml"],
-                "task_cls": "training.variance_task.VarianceTask",
-                "audio_sample_rate": 44100,
-                "sample_rate": 44100,
-                "hop_size": 512,
-                "binary_data_dir": "checkpoints/variance/binary",
-                "datasets": [],
-                "dictionaries": {"other": "dictionaries/custom_dict.txt"},
-                "extra_phonemes": ["AP", "SP", "pau"],
-                "merged_phoneme_groups": [],
-                "num_spk": 1,
-                "use_spk_id": False,
-                "num_lang": 1,
-                "use_lang_id": False,
-                "diff_loss_type": "l1",
-                "main_loss_type": "l1",
-                "diff_accelerator": "unipc",
-                "hnsep": "world",
-                "predict_dur": True,
-                "predict_pitch": False,
-                "predict_energy": False,
-                "predict_breathiness": False,
-                "predict_tension": False,
-                "predict_voicing": False,
-                "use_melody_encoder": False,
-                "use_note_rest": True,
-                "use_continuous_acceleration": True,
-                "binarization_args": {"prefer_ds": False},
-                "variances_prediction_args": {
-                    "backbone_type": "wavenet",
-                    "backbone_args": {
-                        "num_channels": 192,
-                        "num_layers": 10,
-                        "dilation_cycle_length": 4,
-                        "dropout_rate": 0.0,
-                        "strong_cond": True,
-                    },
-                },
-                "pitch_prediction_args": {
-                    "backbone_type": "wavenet",
-                    "backbone_args": {
-                        "num_channels": 256,
-                        "num_layers": 20,
-                        "dilation_cycle_length": 5,
-                        "dropout_rate": 0.0,
-                        "strong_cond": True,
-                    },
-                },
-                "tension_logit_max": 8,
-                "tension_logit_min": -8,
-                "tension_smooth_width": 0.06,
-                "voicing_smooth_width": 0.06,
-                "breathiness_smooth_width": 0.06,
-                "energy_smooth_width": 0.06,
-                "max_batch_size": 24,
-                "val_check_interval": 2000,
-                "max_updates": 100000,
-                "num_sanity_val_steps": 1,
-                "pl_trainer_accelerator": "auto",
-                "pl_trainer_devices": "auto",
-                "pl_trainer_precision": "16-mixed",
-                "ds_workers": max(2, min(8, (os.cpu_count() or 4) // 2)),
-            }
-            with open(self.variance_config_file, "w", encoding="utf-8") as f:
-                yaml.dump(default_var, f, default_flow_style=False, sort_keys=False)
-            created_files.append("DiffSinger/configs/variance.yaml")
-
-        if not os.path.exists(self.lang_sample_json):
-            with open(self.lang_sample_json, "w", encoding="utf-8") as f:
-                json.dump({"vowels": ["a", "i", "u", "e", "o"], "liquids": {"y": True, "w": True, "l": True, "r": True}}, f, indent=4)
-            created_files.append("nnsvs-db-converter/lang.sample.json")
-
         return {
             "status": "ok",
             "base_path": self.base_path,
+            "diffsinger_dir": self.diffsinger_dir,
             "created_dirs": created_dirs,
             "created_files": created_files,
             "summary_th": (
@@ -715,7 +545,7 @@ class HardwareAccelerator:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
-        env["PYTHONPATH"] = "."
+        env["PYTHONPATH"] = MAIN_PATH
 
         # CPU Cooperative Multi-Threading Optimization
         threads_str = str(self.optimal_workers)
@@ -782,114 +612,15 @@ class HardwareAccelerator:
 
     def patch_diffsinger_for_universal_hardware(self, diffsinger_dir: str) -> list:
         """
-        แพตช์สคริปต์ของ DiffSinger ให้รองรับการทำงานร่วมกันระหว่าง CPU และการ์ดจอทุกค่าย:
-        - รองรับ DirectML (torch_directml) สำหรับการ์ดจอ AMD / Intel Arc บน Windows
-        - รองรับ AMD ROCm / HIP
-        - รองรับ Apple MPS
-        - รองรับ Tensor Cores บน NVIDIA RTX
-        - รองรับ CPU Multi-Core DataLoader + Pin Memory
+        No-op compatibility stub: native utils/hybrid_engine.py manages CUDA/CPU hybrid
+        execution cleanly without mutating upstream scripts or creating delta_hw_bridge.py.
         """
-        patched_files = []
-        if not os.path.exists(diffsinger_dir):
-            return patched_files
-
-        # 1. Create universal hardware bridge inside DiffSinger/utils/delta_hw_bridge.py
-        utils_dir = os.path.join(diffsinger_dir, "utils")
-        os.makedirs(utils_dir, exist_ok=True)
-        bridge_file = os.path.join(utils_dir, "delta_hw_bridge.py")
-
-        bridge_code = r"""# -*- coding: utf-8 -*-
-# Auto-generated by DELTA SYNTH v3.0.0 — Universal Hardware Bridge (CUDA / DirectML / ROCm / MPS / CPU-GPU Hybrid)
-import os
-import torch
-
-def configure_universal_hardware():
-    backend = os.environ.get("DELTA_SYNTH_BACKEND", "hybrid_cpu_gpu")
-    workers = int(os.environ.get("DELTA_SYNTH_CPU_WORKERS", max(2, (os.cpu_count() or 4) // 2)))
-    try:
-        torch.set_num_threads(workers)
-    except Exception:
-        pass
-
-    # Enable Tensor Cores automatically on NVIDIA / ROCm
-    if hasattr(torch, "set_float32_matmul_precision"):
-        try:
-            torch.set_float32_matmul_precision("medium")
-        except Exception:
-            pass
-
-    if torch.cuda.is_available():
-        try:
-            torch.backends.cudnn.benchmark = True
-            torch.backends.cuda.matmul.allow_tf32 = True
-        except Exception:
-            pass
-        return "cuda", torch.device("cuda")
-
-    # DirectML Support (AMD Radeon / Intel Arc / DX12 on Windows)
-    if backend in ("directml", "hybrid_cpu_gpu", "auto_hybrid"):
-        try:
-            import torch_directml
-            if torch_directml.is_available():
-                dml_dev = torch_directml.device()
-                # Monkey-patch torch.Tensor.cuda to transparently route to DirectML when CUDA is absent
-                if not torch.cuda.is_available():
-                    _orig_to = torch.Tensor.to
-                    torch.Tensor.cuda = lambda self, *args, **kwargs: _orig_to(self, dml_dev)
-                return "directml", dml_dev
-        except Exception:
-            pass
-
-    # Apple Silicon MPS Support
-    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
-        return "mps", torch.device("mps")
-
-    return "cpu", torch.device("cpu")
-
-ACTIVE_BACKEND, ACTIVE_DEVICE = configure_universal_hardware()
-"""
-        with open(bridge_file, "w", encoding="utf-8") as f:
-            f.write(bridge_code)
-        patched_files.append("DiffSinger/utils/delta_hw_bridge.py")
-
-        # 2. Patch training/acoustic_task.py and training/variance_task.py if present
-        for rel_task in ["training/acoustic_task.py", "training/variance_task.py"]:
-            task_path = os.path.join(diffsinger_dir, rel_task)
-            if os.path.exists(task_path):
-                with open(task_path, "r", encoding="utf-8", errors="ignore") as f:
-                    content = f.read()
-                injection = (
-                    "import utils.delta_hw_bridge as _delta_hw\n"
-                    "if hasattr(torch, 'set_float32_matmul_precision'):\n"
-                    "    torch.set_float32_matmul_precision('medium')\n"
-                )
-                if "delta_hw_bridge" not in content:
-                    if "matplotlib.use('Agg')" in content:
-                        content = content.replace(
-                            "matplotlib.use('Agg')",
-                            "matplotlib.use('Agg')\n" + injection,
-                            1,
-                        )
-                    else:
-                        content = injection + content
-                    with open(task_path, "w", encoding="utf-8") as f:
-                        f.write(content)
-                    patched_files.append(f"DiffSinger/{rel_task}")
-
-        # 3. Patch scripts/train.py, scripts/binarize.py, scripts/infer.py if present
-        for rel_script in ["scripts/train.py", "scripts/binarize.py", "scripts/infer.py", "scripts/export.py"]:
-            sp = os.path.join(diffsinger_dir, rel_script)
-            if os.path.exists(sp):
-                with open(sp, "r", encoding="utf-8", errors="ignore") as f:
-                    sc = f.read()
-                if "delta_hw_bridge" not in sc:
-                    sc = "import utils.delta_hw_bridge\n" + sc
-                    with open(sp, "w", encoding="utf-8") as f:
-                        f.write(sc)
-                    patched_files.append(f"DiffSinger/{rel_script}")
-
-        return patched_files
+        log_info(
+            "ระบบใช้ utils/hybrid_engine.py โดยตรง (ไม่ดัดแปลงซอร์สโค้ดใน scripts/ หรือ training/)",
+            f"Native utils/hybrid_engine.py handles hardware tuning for {diffsinger_dir}; skipping destructive source patching.",
+            code="DS-CORE-HW",
+        )
+        return []
 
 
 class ThaiErrorDiagnostics:

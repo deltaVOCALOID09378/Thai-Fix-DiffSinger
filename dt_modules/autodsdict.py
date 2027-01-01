@@ -117,7 +117,6 @@ EXACT_PHONEME_TYPES = {
     "hh": "fricative",
     "jh": "affricate",
     "sh": "fricative",
-    "uh": "vowel",
     "v": "fricative",
     "z": "fricative",
     "zh": "fricative",

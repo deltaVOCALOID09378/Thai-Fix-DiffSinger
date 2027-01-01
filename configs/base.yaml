@@ -75,7 +75,7 @@ pl_trainer_accelerator: 'auto'
 pl_trainer_devices: 'auto'
 pl_trainer_precision: '16-mixed'
 pl_trainer_num_nodes: 1
-pl_trainer_strategy: 
+pl_trainer_strategy:
   name: auto
   process_group_backend: nccl
   find_unused_parameters: false

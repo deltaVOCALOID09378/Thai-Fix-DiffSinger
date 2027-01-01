@@ -20,11 +20,10 @@
     ph_dur: phoneme durations
 """
 import csv
+import gc
 import os
 import pathlib
 import random
-import gc
-import traceback
 from copy import deepcopy
 
 import librosa
@@ -35,14 +34,20 @@ from basics.base_binarizer import BaseBinarizer
 from basics.base_pe import BasePE
 from modules.fastspeech.tts_modules import LengthRegulator
 from modules.pe import initialize_pe
+from utils.bilingual_logger import (
+    format_bilingual_error,
+    log_exception,
+    log_info,
+    log_warn,
+)
 from utils.binarizer_utils import (
     SinusoidalSmoothingConv1d,
-    get_mel_torch,
-    get_mel2ph_torch,
-    get_energy_librosa,
     get_breathiness,
-    get_voicing,
+    get_energy_librosa,
+    get_mel2ph_torch,
+    get_mel_torch,
     get_tension_base_harmonic,
+    get_voicing,
 )
 from utils.decomposed_waveform import DecomposedWaveform
 from utils.hparams import hparams
@@ -71,9 +76,19 @@ voicing_smooth: SinusoidalSmoothingConv1d = None
 tension_smooth: SinusoidalSmoothingConv1d = None
 
 
-def log_bilingual(th: str, en: str) -> None:
+def reset_worker_globals() -> None:
+    """Reset module-level pitch extractor and smoother caches."""
+    global pitch_extractor, energy_smooth, breathiness_smooth, voicing_smooth, tension_smooth
+    pitch_extractor = None
+    energy_smooth = None
+    breathiness_smooth = None
+    voicing_smooth = None
+    tension_smooth = None
+
+
+def log_bilingual(th: str, en: str):
     """แสดงผลข้อความ 2 ภาษาตามมาตรฐานของ DELTA SYNTH"""
-    print(f"[TH] {th}\n[EN] {en}", flush=True)
+    return log_info(th, en)
 
 
 class AcousticBinarizer(BaseBinarizer):
@@ -84,11 +99,17 @@ class AcousticBinarizer(BaseBinarizer):
         self.need_breathiness = hparams.get('use_breathiness_embed', False)
         self.need_voicing = hparams.get('use_voicing_embed', False)
         self.need_tension = hparams.get('use_tension_embed', False)
+        self._processed_count = 0
 
         if hparams.get('mel_base') != 'e':
             raise ValueError(
-                "| [ERROR] ค่า mel_base ต้องตั้งเป็น 'e' ตามมาตรฐานของระบบ "
-                "/ Mel base must be set to 'e' according to 2nd stage of the migration plan."
+                format_bilingual_error(
+                    "ค่า mel_base ต้องตั้งเป็น 'e' ตามมาตรฐานของระบบ",
+                    "Mel base must be set to 'e' according to 2nd stage of the migration plan.",
+                    code="DS-BIN-015",
+                    fix_th="ตั้งค่า mel_base: 'e' ในไฟล์ config",
+                    fix_en="Set mel_base: 'e' in your config file.",
+                )
             )
 
         log_bilingual(
@@ -107,8 +128,13 @@ class AcousticBinarizer(BaseBinarizer):
 
         if not trans_file.exists():
             raise FileNotFoundError(
-                f"| [ERROR] ไม่พบไฟล์ข้อมูลกำกับเสียงที่ '{trans_file}' "
-                f"/ Transcription file not found at '{trans_file}'."
+                format_bilingual_error(
+                    f"ไม่พบไฟล์ข้อมูลกำกับเสียงที่ '{trans_file}'",
+                    f"Transcription file not found at '{trans_file}'.",
+                    code="DS-BIN-017",
+                    fix_th="ตรวจสอบว่าโฟลเดอร์ raw_data_dir มีไฟล์ transcriptions.csv อยู่จริง",
+                    fix_en="Verify that raw_data_dir contains a valid transcriptions.csv file.",
+                )
             )
 
         # ใช้ encoding='utf-8-sig' เพื่อรองรับทั้ง UTF-8 ทั่วไป และ UTF-8 with BOM จาก Windows
@@ -130,17 +156,23 @@ class AcousticBinarizer(BaseBinarizer):
 
                 if wav_fn is None:
                     raise FileNotFoundError(
-                        f"| [ERROR] ไม่พบไฟล์เสียงสำหรับ '{item_name}' นามสกุลที่รองรับ: {WAV_CANDIDATE_EXTENSIONS} "
-                        f"/ Waveform file not found for '{item_name}'. Supported extensions: {WAV_CANDIDATE_EXTENSIONS}"
+                        format_bilingual_error(
+                            f"ไม่พบไฟล์เสียงสำหรับ '{item_name}' นามสกุลที่รองรับ: {WAV_CANDIDATE_EXTENSIONS}",
+                            f"Waveform file not found for '{item_name}'. Supported extensions: {WAV_CANDIDATE_EXTENSIONS}",
+                            code="DS-BIN-018",
+                            fix_th="ตรวจสอบชื่อไฟล์ในโฟลเดอร์ wavs/ ให้ตรงกับคอลัมน์ name ใน transcriptions.csv",
+                            fix_en="Ensure the audio file in wavs/ matches the 'name' column in transcriptions.csv.",
+                        )
                     )
 
                 ph_seq_raw = utterance_label['ph_seq'].strip()
                 ph_dur_raw = utterance_label['ph_dur'].strip()
 
                 if not ph_seq_raw or not ph_dur_raw:
-                    log_bilingual(
+                    log_warn(
                         f"ข้ามรายการ '{item_name}': ข้อมูล ph_seq หรือ ph_dur ว่างเปล่า",
-                        f"Skipping item '{item_name}': Empty ph_seq or ph_dur."
+                        f"Skipping item '{item_name}': Empty ph_seq or ph_dur.",
+                        code="DS-BIN-008",
                     )
                     continue
 
@@ -167,13 +199,19 @@ class AcousticBinarizer(BaseBinarizer):
 
                 if len(temp_dict['ph_seq']) != len(temp_dict['ph_dur']):
                     raise ValueError(
-                        f"| [ERROR] ความยาวของ ph_seq ({len(temp_dict['ph_seq'])}) และ ph_dur ({len(temp_dict['ph_dur'])}) ไม่ตรงกันใน '{item_name}' "
-                        f"/ Sequence length mismatch between ph_seq and ph_dur in '{item_name}'."
+                        format_bilingual_error(
+                            f"ความยาวของ ph_seq ({len(temp_dict['ph_seq'])}) และ ph_dur ({len(temp_dict['ph_dur'])}) ไม่ตรงกันใน '{item_name}'",
+                            f"Sequence length mismatch between ph_seq ({len(temp_dict['ph_seq'])}) and ph_dur ({len(temp_dict['ph_dur'])}) in '{item_name}'.",
+                            code="DS-BIN-019",
+                        )
                     )
                 if not all(ph_dur >= 0 for ph_dur in temp_dict['ph_dur']):
                     raise ValueError(
-                        f"| [ERROR] พบค่าความยาวหน่วยเสียงติดลบใน '{item_name}' "
-                        f"/ Negative phoneme duration values detected in '{item_name}'."
+                        format_bilingual_error(
+                            f"พบค่าความยาวหน่วยเสียงติดลบใน '{item_name}'",
+                            f"Negative phoneme duration values detected in '{item_name}'.",
+                            code="DS-BIN-019",
+                        )
                     )
 
                 meta_data_dict[f'{ds_id}:{item_name}'] = temp_dict
@@ -189,9 +227,10 @@ class AcousticBinarizer(BaseBinarizer):
         try:
             waveform, _ = librosa.load(meta_data['wav_fn'], sr=hparams['audio_sample_rate'], mono=True)
             if waveform is None or len(waveform) == 0:
-                log_bilingual(
+                log_warn(
                     f"ข้ามไฟล์ '{item_name}': ไฟล์เสียงว่างเปล่าหรือไม่สามารถโหลดได้",
-                    f"Skipped '{item_name}': Audio waveform is empty or could not be loaded."
+                    f"Skipped '{item_name}': Audio waveform is empty or could not be loaded.",
+                    code="DS-BIN-008",
                 )
                 return None
 
@@ -203,9 +242,10 @@ class AcousticBinarizer(BaseBinarizer):
             )
             length = mel.shape[0]
             if length == 0:
-                log_bilingual(
+                log_warn(
                     f"ข้ามไฟล์ '{item_name}': สเปกโตรแกรมมีความยาวเป็น 0",
-                    f"Skipped '{item_name}': Mel spectrogram length is 0."
+                    f"Skipped '{item_name}': Mel spectrogram length is 0.",
+                    code="DS-BIN-008",
                 )
                 return None
 
@@ -239,9 +279,10 @@ class AcousticBinarizer(BaseBinarizer):
                 interp_uv=True
             )
             if uv.all():
-                log_bilingual(
+                log_warn(
                     f"ข้ามไฟล์ '{item_name}': ไม่พบสัญญาณเสียงที่มีระดับเสียง (Unvoiced ทั้งไฟล์)",
-                    f"Skipped '{item_name}': empty ground truth f0"
+                    f"Skipped '{item_name}': empty ground truth f0",
+                    code="DS-BIN-008",
                 )
                 return None
             processed_input['f0'] = gt_f0.astype(np.float32)
@@ -254,7 +295,7 @@ class AcousticBinarizer(BaseBinarizer):
                 global energy_smooth
                 if energy_smooth is None:
                     energy_smooth = SinusoidalSmoothingConv1d(
-                        round(hparams['energy_smooth_width'] / self.timestep)
+                        round(hparams.get('energy_smooth_width', 0.06) / self.timestep)
                     ).eval().to(self.device)
                 energy = energy_smooth(torch.from_numpy(energy).to(self.device)[None])[0]
                 processed_input['energy'] = energy.cpu().numpy()
@@ -264,7 +305,7 @@ class AcousticBinarizer(BaseBinarizer):
                 dec_waveform = DecomposedWaveform(
                     waveform, samplerate=hparams['audio_sample_rate'], f0=gt_f0 * ~uv,
                     hop_size=hparams['hop_size'], fft_size=hparams['fft_size'], win_size=hparams['win_size'],
-                    algorithm=hparams['hnsep']
+                    algorithm=hparams.get('hnsep', 'world')
                 )
 
                 if self.need_breathiness:
@@ -272,7 +313,7 @@ class AcousticBinarizer(BaseBinarizer):
                     global breathiness_smooth
                     if breathiness_smooth is None:
                         breathiness_smooth = SinusoidalSmoothingConv1d(
-                            round(hparams['breathiness_smooth_width'] / self.timestep)
+                            round(hparams.get('breathiness_smooth_width', 0.06) / self.timestep)
                         ).eval().to(self.device)
                     breathiness = breathiness_smooth(torch.from_numpy(breathiness).to(self.device)[None])[0]
                     processed_input['breathiness'] = breathiness.cpu().numpy()
@@ -282,7 +323,7 @@ class AcousticBinarizer(BaseBinarizer):
                     global voicing_smooth
                     if voicing_smooth is None:
                         voicing_smooth = SinusoidalSmoothingConv1d(
-                            round(hparams['voicing_smooth_width'] / self.timestep)
+                            round(hparams.get('voicing_smooth_width', 0.06) / self.timestep)
                         ).eval().to(self.device)
                     voicing = voicing_smooth(torch.from_numpy(voicing).to(self.device)[None])[0]
                     processed_input['voicing'] = voicing.cpu().numpy()
@@ -294,13 +335,14 @@ class AcousticBinarizer(BaseBinarizer):
                     global tension_smooth
                     if tension_smooth is None:
                         tension_smooth = SinusoidalSmoothingConv1d(
-                            round(hparams['tension_smooth_width'] / self.timestep)
+                            round(hparams.get('tension_smooth_width', 0.06) / self.timestep)
                         ).eval().to(self.device)
                     tension = tension_smooth(torch.from_numpy(tension).to(self.device)[None])[0]
                     if tension.isnan().any():
-                        log_bilingual(
+                        log_warn(
                             f"ข้ามไฟล์ '{item_name}': ค่าความตึงเสียง (Tension) ผิดปกติ (NaN)",
-                            f"Skipped '{item_name}': Tension contains NaN values."
+                            f"Skipped '{item_name}': Tension contains NaN values.",
+                            code="DS-BIN-008",
                         )
                         return None
                     processed_input['tension'] = tension.cpu().numpy()
@@ -310,19 +352,26 @@ class AcousticBinarizer(BaseBinarizer):
             if hparams.get('use_speed_embed', False):
                 processed_input['speed'] = 1.
 
+            self._processed_count += 1
             return processed_input
 
         except Exception as e:
-            log_bilingual(
-                f"เกิดข้อผิดพลาดในการประมวลผลไฟล์ '{item_name}': {e}",
-                f"Error processing item '{item_name}': {e}"
+            log_exception(
+                e,
+                f"เกิดข้อผิดพลาดในการประมวลผล Acoustic Item '{item_name}'",
+                f"Error processing Acoustic Item '{item_name}'",
+                code="DS-BIN-008",
+                fix_th="ตรวจสอบไฟล์เสียง ค่าพารามิเตอร์ใน config และ transcriptions.csv ของรายการนี้",
+                fix_en="Inspect the audio file, config parameters, and transcriptions.csv entry for this item.",
             )
-            traceback.print_exc()
-            return None
-        finally:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            gc.collect()
+            return None
+        finally:
+            if self._processed_count > 0 and self._processed_count % 50 == 0:
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                gc.collect()
 
     def arrange_data_augmentation(self, data_iterator):
         aug_map = {}
@@ -333,6 +382,7 @@ class AcousticBinarizer(BaseBinarizer):
         if not all_item_names:
             return aug_map
 
+        aug_args_root = self.augmentation_args if isinstance(self.augmentation_args, dict) else {}
         aug_pe = initialize_pe()
 
         log_bilingual(
@@ -341,20 +391,26 @@ class AcousticBinarizer(BaseBinarizer):
         )
 
         # 1. Random Pitch Shifting
-        pitch_shift_args = self.augmentation_args.get('random_pitch_shifting', {})
-        if pitch_shift_args.get('enabled', False):
+        pitch_shift_args = aug_args_root.get('random_pitch_shifting')
+        if isinstance(pitch_shift_args, dict) and pitch_shift_args.get('enabled', False):
             from augmentation.spec_stretch import SpectrogramStretchAugmentation
             key_shift_min, key_shift_max = pitch_shift_args['range']
 
             if not hparams.get('use_key_shift_embed', False):
                 raise ValueError(
-                    "| [ERROR] การทำ Random Pitch Shifting ต้องเปิดใช้งาน use_key_shift_embed == True "
-                    "/ Random pitch shifting requires use_key_shift_embed == True."
+                    format_bilingual_error(
+                        "การทำ Random Pitch Shifting ต้องเปิดใช้งาน use_key_shift_embed == True",
+                        "Random pitch shifting requires use_key_shift_embed == True.",
+                        code="DS-BIN-016",
+                    )
                 )
             if not (key_shift_min < 0 < key_shift_max):
                 raise ValueError(
-                    "| [ERROR] ช่วงของ Key Shift ต้องมีค่าต่ำสุดน้อยกว่า 0 และค่าสูงสุดมากกว่า 0 "
-                    "/ Range must satisfy min < 0 < max."
+                    format_bilingual_error(
+                        "ช่วงของ Key Shift ต้องมีค่าต่ำสุดน้อยกว่า 0 และค่าสูงสุดมากกว่า 0",
+                        "Range must satisfy min < 0 < max.",
+                        code="DS-BIN-016",
+                    )
                 )
 
             aug_ins = SpectrogramStretchAugmentation(self.raw_data_dirs, pitch_shift_args, pe=aug_pe)
@@ -382,25 +438,34 @@ class AcousticBinarizer(BaseBinarizer):
             )
 
         # 2. Fixed Pitch Shifting
-        fixed_pitch_args = self.augmentation_args.get('fixed_pitch_shifting', {})
-        if fixed_pitch_args.get('enabled', False):
+        fixed_pitch_args = aug_args_root.get('fixed_pitch_shifting')
+        if isinstance(fixed_pitch_args, dict) and fixed_pitch_args.get('enabled', False):
             from augmentation.spec_stretch import SpectrogramStretchAugmentation
             targets = fixed_pitch_args['targets']
 
             if not hparams.get('use_key_shift_embed', False):
                 raise ValueError(
-                    "| [ERROR] การทำ Fixed Pitch Shifting ต้องเปิดใช้งาน use_key_shift_embed == True "
-                    "/ Fixed pitch shifting requires use_key_shift_embed == True."
+                    format_bilingual_error(
+                        "การทำ Fixed Pitch Shifting ต้องเปิดใช้งาน use_key_shift_embed == True",
+                        "Fixed pitch shifting requires use_key_shift_embed == True.",
+                        code="DS-BIN-016",
+                    )
                 )
             if len(targets) != len(set(targets)):
                 raise ValueError(
-                    "| [ERROR] ค่าเป้าหมายใน targets ห้ามซ้ำกัน "
-                    "/ Targets in fixed_pitch_shifting must not contain duplicates."
+                    format_bilingual_error(
+                        "ค่าเป้าหมายใน targets ห้ามซ้ำกัน",
+                        "Targets in fixed_pitch_shifting must not contain duplicates.",
+                        code="DS-BIN-016",
+                    )
                 )
             if 0.0 in targets:
                 raise ValueError(
-                    "| [ERROR] ค่าเป้าหมายใน targets ห้ามมี 0.0 "
-                    "/ Targets in fixed_pitch_shifting must not contain 0.0."
+                    format_bilingual_error(
+                        "ค่าเป้าหมายใน targets ห้ามมี 0.0",
+                        "Targets in fixed_pitch_shifting must not contain 0.0.",
+                        code="DS-BIN-016",
+                    )
                 )
 
             aug_ins = SpectrogramStretchAugmentation(self.raw_data_dirs, fixed_pitch_args, pe=aug_pe)
@@ -428,25 +493,34 @@ class AcousticBinarizer(BaseBinarizer):
             )
 
         # 3. Fixed Time Stretching
-        fixed_stretch_args = self.augmentation_args.get('fixed_time_stretching', {})
-        if fixed_stretch_args.get('enabled', False):
+        fixed_stretch_args = aug_args_root.get('fixed_time_stretching')
+        if isinstance(fixed_stretch_args, dict) and fixed_stretch_args.get('enabled', False):
             from augmentation.spec_stretch import SpectrogramStretchAugmentation
             targets = fixed_stretch_args['targets']
 
             if not hparams.get('use_speed_embed', False):
                 raise ValueError(
-                    "| [ERROR] การทำ Fixed Time Stretching ต้องเปิดใช้งาน use_speed_embed == True "
-                    "/ Fixed time stretching requires use_speed_embed == True."
+                    format_bilingual_error(
+                        "การทำ Fixed Time Stretching ต้องเปิดใช้งาน use_speed_embed == True",
+                        "Fixed time stretching requires use_speed_embed == True.",
+                        code="DS-BIN-016",
+                    )
                 )
             if len(targets) != len(set(targets)):
                 raise ValueError(
-                    "| [ERROR] ค่าเป้าหมายใน targets ห้ามซ้ำกัน "
-                    "/ Targets in fixed_time_stretching must not contain duplicates."
+                    format_bilingual_error(
+                        "ค่าเป้าหมายใน targets ห้ามซ้ำกัน",
+                        "Targets in fixed_time_stretching must not contain duplicates.",
+                        code="DS-BIN-016",
+                    )
                 )
             if 1.0 in targets or not all(t > 0 for t in targets):
                 raise ValueError(
-                    "| [ERROR] ค่าเป้าหมายใน targets ต้องมากกว่า 0 และไม่เท่ากับ 1.0 "
-                    "/ Targets must be greater than 0 and not equal to 1.0."
+                    format_bilingual_error(
+                        "ค่าเป้าหมายใน targets ต้องมากกว่า 0 และไม่เท่ากับ 1.0",
+                        "Targets must be greater than 0 and not equal to 1.0.",
+                        code="DS-BIN-016",
+                    )
                 )
 
             aug_ins = SpectrogramStretchAugmentation(self.raw_data_dirs, fixed_stretch_args, pe=aug_pe)
@@ -474,20 +548,26 @@ class AcousticBinarizer(BaseBinarizer):
             )
 
         # 4. Random Time Stretching
-        random_stretch_args = self.augmentation_args.get('random_time_stretching', {})
-        if random_stretch_args.get('enabled', False):
+        random_stretch_args = aug_args_root.get('random_time_stretching')
+        if isinstance(random_stretch_args, dict) and random_stretch_args.get('enabled', False):
             from augmentation.spec_stretch import SpectrogramStretchAugmentation
             speed_min, speed_max = random_stretch_args['range']
 
             if not hparams.get('use_speed_embed', False):
                 raise ValueError(
-                    "| [ERROR] การทำ Random Time Stretching ต้องเปิดใช้งาน use_speed_embed == True "
-                    "/ Random time stretching requires use_speed_embed == True."
+                    format_bilingual_error(
+                        "การทำ Random Time Stretching ต้องเปิดใช้งาน use_speed_embed == True",
+                        "Random time stretching requires use_speed_embed == True.",
+                        code="DS-BIN-016",
+                    )
                 )
             if not (0 < speed_min < 1 < speed_max):
                 raise ValueError(
-                    "| [ERROR] ช่วงของความเร็วต้องอยู่ระหว่าง 0 < min < 1 < max "
-                    "/ Speed range must satisfy 0 < min < 1 < max."
+                    format_bilingual_error(
+                        "ช่วงของความเร็วต้องอยู่ระหว่าง 0 < min < 1 < max",
+                        "Speed range must satisfy 0 < min < 1 < max.",
+                        code="DS-BIN-016",
+                    )
                 )
 
             aug_ins = SpectrogramStretchAugmentation(self.raw_data_dirs, random_stretch_args, pe=aug_pe)

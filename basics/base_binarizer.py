@@ -8,12 +8,13 @@
 #         Original by DiffSinger / RVC Project
 # ==============================================================================
 
+import gc
 import json
 import pathlib
 import pickle
 import shutil
+import sys
 import warnings
-import gc
 from copy import deepcopy
 
 import matplotlib.pyplot as plt
@@ -21,15 +22,22 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
+from utils.bilingual_logger import (
+    format_bilingual_error,
+    log_exception,
+    log_warn,
+)
 from utils.hparams import hparams
+from utils.hybrid_engine import HybridAugmentExecutor
 from utils.indexed_datasets import IndexedDatasetBuilder
 from utils.multiprocess_utils import chunked_multiprocess_run
 from utils.phoneme_utils import load_phoneme_dictionary
 from utils.plot import distribution_to_figure
-from utils.hybrid_engine import HybridAugmentExecutor
+
 
 class BinarizationError(Exception):
     pass
+
 
 class BaseBinarizer:
     """
@@ -54,7 +62,7 @@ class BaseBinarizer:
         self.data_attrs = [] if data_attrs is None else data_attrs
 
         self.binarization_args = hparams['binarization_args']
-        self.augmentation_args = hparams.get('augmentation_args', {})
+        self.augmentation_args = hparams.get('augmentation_args', {}) or {}
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
         self.spk_map = {}
@@ -157,6 +165,46 @@ class BaseBinarizer:
             meta_data = self.items[item_name]
             yield item_name, meta_data
 
+    def _release_split_caches(self):
+        """Release GPU/LRU model caches and module-level binarizer globals between splits."""
+        try:
+            from modules.pe import clear_pe_cache
+            clear_pe_cache()
+        except Exception:
+            pass
+
+        try:
+            from utils.decomposed_waveform import clear_sep_cache
+            clear_sep_cache()
+        except Exception:
+            pass
+
+        for mod_name in ('preprocessing.variance_binarizer', 'preprocessing.acoustic_binarizer'):
+            mod = sys.modules.get(mod_name)
+            if mod is None:
+                continue
+            reset_fn = getattr(mod, 'reset_worker_globals', None)
+            if callable(reset_fn):
+                try:
+                    reset_fn()
+                except Exception:
+                    pass
+            else:
+                for attr in (
+                    'pitch_extractor',
+                    'midi_smooth',
+                    'energy_smooth',
+                    'breathiness_smooth',
+                    'voicing_smooth',
+                    'tension_smooth',
+                ):
+                    if hasattr(mod, attr):
+                        setattr(mod, attr, None)
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def process(self):
         test_prefixes = []
         for ds_id, dataset in enumerate(self.datasets):
@@ -184,24 +232,39 @@ class BaseBinarizer:
             shutil.copy(dict_path, self.binary_data_dir / f'dictionary-{lang}.txt')
         self.check_coverage()
 
+        train_num_workers = int(self.binarization_args.get('num_workers', 0) or 0)
+        apply_augmentation = any(
+            isinstance(aug_cfg, dict) and bool(aug_cfg.get('enabled', False))
+            for aug_cfg in (self.augmentation_args or {}).values()
+        )
+
         try:
             self.process_dataset('valid')
+            if train_num_workers > 0:
+                self._release_split_caches()
             self.process_dataset(
                 'train',
-                num_workers=int(self.binarization_args['num_workers']),
-                apply_augmentation=any(args['enabled'] for args in self.augmentation_args.values())
+                num_workers=train_num_workers,
+                apply_augmentation=apply_augmentation
             )
         except KeyboardInterrupt:
-            print("\n[WRN] Binarization process was interrupted by user.")
-            exit(-1)
+            log_warn(
+                "ผู้ใช้ยกเลิกกระบวนการ Binarization กลางคัน",
+                "Binarization process was interrupted by user.",
+                code="DS-BIN-009",
+            )
+            sys.exit(-1)
         except Exception as e:
-            print(f"\n[ERR] Fatal error during binarization: {e}")
+            log_exception(
+                e,
+                "เกิดข้อผิดพลาดร้ายแรงระหว่างกระบวนการ Binarization",
+                "Fatal error during binarization",
+                code="DS-BIN-010",
+                show_traceback=False,
+            )
             raise
         finally:
-            # Memory cleanup enforcement
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
+            self._release_split_caches()
 
     def check_coverage(self):
         ph_idx_required = set(range(1, len(self.phoneme_dictionary)))
@@ -258,7 +321,11 @@ class BaseBinarizer:
                 self.phoneme_dictionary.decode_one(idx, scalar=False)
                 for idx in ph_idx_required.difference(ph_idx_occurred)
             }, key=lambda v: v[0] if isinstance(v, tuple) else v)
-            print(f'[WARN] Uncovered phonemes (fine-tune mode): {missing_phones}', flush=True)
+            log_warn(
+                f"พบโฟนีมในพจนานุกรมที่ยังไม่ปรากฏในชุดข้อมูล (โหมด fine-tune ใช้งานต่อได้): {missing_phones}",
+                f"Uncovered phonemes in dataset (normal for fine-tune mode): {missing_phones}",
+                code="DS-BIN-006",
+            )
 
     def process_dataset(self, prefix, num_workers=0, apply_augmentation=False):
         args = []
@@ -270,11 +337,15 @@ class BaseBinarizer:
         for item_name, meta_data in self.meta_data_iterator(prefix):
             args.append([item_name, meta_data, self.binarization_args])
 
+        total_submitted = len(args)
+        succeeded_raw = 0
+        failed_raw = 0
+
         aug_map = self.arrange_data_augmentation(self.meta_data_iterator(prefix)) if apply_augmentation else {}
         builder = IndexedDatasetBuilder(self.binary_data_dir, prefix=prefix, allowed_attr=self.data_attrs)
 
         def _record_item(_item, is_aug=False):
-            nonlocal total_sec, total_raw_sec, extra_info, max_no
+            nonlocal max_no
             if _item is None:
                 return
             item_no = builder.add_item(_item)
@@ -297,8 +368,11 @@ class BaseBinarizer:
         aug_executor = HybridAugmentExecutor() if use_hybrid_aug else None
 
         def postprocess(_item):
+            nonlocal succeeded_raw, failed_raw
             if _item is None:
+                failed_raw += 1
                 return
+            succeeded_raw += 1
             _record_item(_item, is_aug=False)
 
             tasks = aug_map.get(_item['name'], [])
@@ -320,7 +394,7 @@ class BaseBinarizer:
             if num_workers > 0:
                 for item in tqdm(
                         chunked_multiprocess_run(self.process_item, args, num_workers=num_workers),
-                        total=len(list(self.meta_data_iterator(prefix)))
+                        total=total_submitted
                 ):
                     postprocess(item)
             else:
@@ -332,8 +406,28 @@ class BaseBinarizer:
                 for ready_aug in aug_executor.drain_all():
                     _record_item(ready_aug, is_aug=True)
 
+            if total_submitted > 0 and succeeded_raw == 0:
+                raise BinarizationError(
+                    format_bilingual_error(
+                        f"รายการทั้งหมด {total_submitted} รายการในชุด '{prefix}' ล้มเหลวระหว่างการ Binarize (สำเร็จ 0 รายการ)",
+                        f"All {total_submitted} items in '{prefix}' split failed during binarization (0 succeeded).",
+                        code="DS-BIN-001",
+                        fix_th="ตรวจสอบ error ของแต่ละรายการด้านบน (เช่น พาธไฟล์เสียง, พจนานุกรมโฟนีม, ค่า hparams หรือ VRAM) แล้วแก้ไขก่อนรันใหม่",
+                        fix_en="Inspect the per-item errors above (e.g., WAV paths, phoneme dictionary, hparams, or VRAM) and fix before re-running.",
+                    )
+                )
+
+            if failed_raw > 0:
+                log_warn(
+                    f"ชุดข้อมูล '{prefix}' ประมวลผลสำเร็จ {succeeded_raw}/{total_submitted} รายการ และล้มเหลว/ถูกข้าม {failed_raw} รายการ",
+                    f"Split '{prefix}' processed {succeeded_raw}/{total_submitted} items successfully; {failed_raw} item(s) failed or were skipped.",
+                    code="DS-BIN-002",
+                    fix_th="ตรวจสอบ log ด้านบนสำหรับรายการที่ถูกข้าม หากจำนวนที่ล้มเหลวสูงควรตรวจสอบไฟล์เสียงและ transcriptions.csv",
+                    fix_en="Review the skipped-item logs above; if failure rate is high, verify your WAV files and transcriptions.csv.",
+                )
+
             for k in extra_info:
-                assert set(extra_info[k]) == set(range(max_no + 1)), f'Item numbering is not consecutive.'
+                assert set(extra_info[k]) == set(range(max_no + 1)), 'Item numbering is not consecutive.'
                 extra_info[k] = list(map(lambda x: x[1], sorted(extra_info[k].items(), key=lambda x: x[0])))
         finally:
             if aug_executor is not None:
@@ -342,9 +436,9 @@ class BaseBinarizer:
             gc.collect()
 
         if prefix == "train":
-            extra_info.pop("names")
-            extra_info.pop('ph_texts')
-            extra_info.pop("spk_names")
+            extra_info.pop("names", None)
+            extra_info.pop("ph_texts", None)
+            extra_info.pop("spk_names", None)
         with open(self.binary_data_dir / f"{prefix}.meta", "wb") as f:
             pickle.dump(extra_info, f)
         if apply_augmentation:

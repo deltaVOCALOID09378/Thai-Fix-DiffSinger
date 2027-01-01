@@ -24,6 +24,16 @@ import json
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 
+root_dir = Path(__file__).resolve().parent.parent
+if str(root_dir) not in sys.path:
+    sys.path.insert(0, str(root_dir))
+
+from utils.bilingual_logger import (
+    log_error as _blog_error,
+    log_exception as _blog_exception,
+    log_warn as _blog_warn,
+)
+
 # Constants & Configuration Defaults
 
 SUPPORTED_EXTENSIONS = {".ckpt", ".pth", ".yaml", ".yml", ".txt", ".json", ".csv", ".png", ".jpg"}
@@ -137,8 +147,8 @@ def inspect_checkpoint(ckpt_path: Path) -> str:
     
     # 2. PyTorch inspection if available in RVC runtime
     try:
-        import torch
-        ckpt_data = torch.load(str(ckpt_path), map_location="cpu")
+        from utils import safe_torch_load
+        ckpt_data = safe_torch_load(str(ckpt_path), map_location="cpu")
         state_dict = ckpt_data.get("state_dict", ckpt_data)
         keys = list(state_dict.keys()) if isinstance(state_dict, dict) else []
         
@@ -149,7 +159,13 @@ def inspect_checkpoint(ckpt_path: Path) -> str:
             return "variance"
         return "acoustic"
     except Exception as e:
-        log_warn(f"Deep inspection skipped for {ckpt_path.name} ({e}). Using filename fallback.")
+        _blog_warn(
+            f"ข้ามการตรวจสอบเชิงลึกของไฟล์ '{ckpt_path.name}' ({e}) และใช้การจำแนกจากชื่อไฟล์แทน",
+            f"Deep inspection skipped for '{ckpt_path.name}' ({e}). Using filename fallback.",
+            code="DS-PKG-001",
+            fix_th="ตั้งชื่อไฟล์ให้มีคำว่า acoustic หรือ variance เพื่อความแม่นยำเมื่อไม่ได้ติดตั้ง PyTorch",
+            fix_en="Include 'acoustic' or 'variance' in the filename when PyTorch inspection is unavailable.",
+        )
     
     return "acoustic"
 
@@ -160,8 +176,9 @@ def optimize_checkpoint_for_inference(src_path: Path, dest_path: Path) -> bool:
     """
     try:
         import torch
+        from utils import safe_torch_load
         log_info(f"Optimizing checkpoint weights for inference: {src_path.name}")
-        ckpt_data = torch.load(str(src_path), map_location="cpu")
+        ckpt_data = safe_torch_load(str(src_path), map_location="cpu")
         
         if isinstance(ckpt_data, dict) and "state_dict" in ckpt_data:
             clean_ckpt = {
@@ -176,7 +193,11 @@ def optimize_checkpoint_for_inference(src_path: Path, dest_path: Path) -> bool:
             log_success(f"Optimized {dest_path.name}: {orig_size:.2f} MB -> {new_size:.2f} MB")
             return True
     except Exception as e:
-        log_warn(f"Optimizer pruning bypassed ({e}). Performing safe stream copy.")
+        _blog_warn(
+            f"ไม่สามารถตัด optimizer state ของ '{src_path.name}' ได้ ({e}) ระบบจะคัดลอกไฟล์ต้นฉบับแทน",
+            f"Optimizer pruning bypassed for '{src_path.name}' ({e}). Performing safe stream copy.",
+            code="DS-PKG-002",
+        )
     
     shutil.copy2(src_path, dest_path)
     return True
@@ -201,7 +222,11 @@ class DualSystemPackager:
         for raw_path in input_paths:
             p = Path(raw_path.strip('"\'')).resolve()
             if not p.exists():
-                log_warn(f"Path does not exist: {p}")
+                _blog_warn(
+                    f"ไม่พบเส้นทางอินพุต: {p}",
+                    f"Input path does not exist: {p}",
+                    code="DS-PKG-003",
+                )
                 continue
             
             if p.is_dir():
@@ -253,7 +278,11 @@ class DualSystemPackager:
             log_info(f"Packaging Acoustic Model: {chosen_ac.name} -> {acoustic_dest.name}")
             optimize_checkpoint_for_inference(chosen_ac, acoustic_dest)
         else:
-            log_warn("No Acoustic checkpoint (.ckpt) detected among dropped files.")
+            _blog_warn(
+                "ไม่พบไฟล์ Acoustic checkpoint (.ckpt) ในรายการที่นำเข้า",
+                "No Acoustic checkpoint (.ckpt) detected among dropped files.",
+                code="DS-PKG-004",
+            )
         
         # 2. Package Variance System (.ckpt)
         variance_dest = singer_folder / "variance.ckpt"
@@ -262,7 +291,11 @@ class DualSystemPackager:
             log_info(f"Packaging Variance Model: {chosen_var.name} -> {variance_dest.name}")
             optimize_checkpoint_for_inference(chosen_var, variance_dest)
         else:
-            log_warn("No Variance checkpoint (.ckpt) detected among dropped files.")
+            _blog_warn(
+                "ไม่พบไฟล์ Variance checkpoint (.ckpt) ในรายการที่นำเข้า",
+                "No Variance checkpoint (.ckpt) detected among dropped files.",
+                code="DS-PKG-004",
+            )
         
         # 3. Deploy/Synthesize Configuration Files
         # dsconfig.yaml
@@ -316,7 +349,7 @@ class DualSystemPackager:
         print(f" Target Location     : {singer_folder}")
         print(f" Acoustic System     : {'[PASSED] ' + acoustic_dest.name if has_ac else '[MISSING]'}")
         print(f" Variance System     : {'[PASSED] ' + variance_dest.name if has_var else '[MISSING]'}")
-        print(f" Configuration Ready : [PASSED] dsconfig.yaml & character.yaml")
+        print(" Configuration Ready : [PASSED] dsconfig.yaml & character.yaml")
         print("="*60 + "\n")
         
         return singer_folder
@@ -330,16 +363,31 @@ def main():
     print("=" * 65)
     
     if len(sys.argv) < 2:
-        print("\n[USAGE]")
-        print(" Drag and drop singer files (.ckpt) or folders onto this tool.")
-        print(" Example: pack_singer_ckpt.py <file1.ckpt> <file2.ckpt> ...\n")
+        _blog_error(
+            "ไม่ได้ระบุไฟล์หรือโฟลเดอร์ .ckpt ที่ต้องการแพ็ก",
+            "No input .ckpt files or folders were provided.",
+            code="DS-PKG-005",
+            fix_th="ตัวอย่าง: python scripts/pack_singer_ckpt.py <acoustic.ckpt> <variance.ckpt>",
+            fix_en="Usage: python scripts/pack_singer_ckpt.py <acoustic.ckpt> <variance.ckpt>",
+        )
         sys.exit(1)
     
-    input_args = sys.argv[1:]
-    packager = DualSystemPackager()
-    packager.ingest_inputs(input_args)
-    result_folder = packager.build_package()
-    log_success(f"All dual-system files packaged successfully into: {result_folder}")
+    try:
+        input_args = sys.argv[1:]
+        packager = DualSystemPackager()
+        packager.ingest_inputs(input_args)
+        result_folder = packager.build_package()
+        log_success(f"All dual-system files packaged successfully into: {result_folder}")
+    except Exception as e:
+        _blog_exception(
+            e,
+            "การแพ็กไฟล์โมเดลนักร้องล้มเหลว",
+            "Failed to package singer checkpoint files",
+            code="DS-PKG-006",
+            fix_th="ตรวจสอบสิทธิ์การเขียนไฟล์ปลายทางและความสมบูรณ์ของไฟล์ .ckpt",
+            fix_en="Verify write permissions on the output directory and integrity of the input .ckpt files.",
+        )
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

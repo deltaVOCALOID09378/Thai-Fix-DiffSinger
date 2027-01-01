@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from modules.hnsep.vr import load_sep_model
 from utils import hparams
+from utils.bilingual_logger import log_warn
 from utils.pitch_utils import interp_f0
 
 
@@ -37,6 +38,12 @@ def get_nuttall_window(win_size: int, device=None) -> torch.Tensor:
 def _get_sep_model(model_path: str, device: torch.device) -> torch.nn.Module:
     """Load and cache the harmonic-noise separation model."""
     return load_sep_model(model_path, device)
+
+
+def clear_sep_cache() -> None:
+    """Clear cached harmonic-noise separation model and Nuttall windows to free GPU/RAM."""
+    _get_sep_model.cache_clear()
+    _get_nuttall_window.cache_clear()
 
 
 def get_sep_model(model_path: str, device=None) -> torch.nn.Module:
@@ -69,7 +76,13 @@ class DecomposedWaveform:
             import os as _os
             hnsep_ckpt = hparams.get('hnsep_ckpt', 'checkpoints/vr/model.pt')
             if not hnsep_ckpt or not _os.path.exists(hnsep_ckpt):
-                print(f'[TH] ไม่พบโมเดล VR ({hnsep_ckpt}) -> สลับไปใช้ PyWorld อัตโนมัติ\n[EN] VR ckpt missing -> Falling back to PyWorld', flush=True)
+                log_warn(
+                    f"ไม่พบโมเดล VR ({hnsep_ckpt}) -> สลับไปใช้ PyWorld อัตโนมัติ",
+                    f"VR checkpoint missing ({hnsep_ckpt}) -> Falling back to PyWorld automatically.",
+                    code="DS-BIN-005",
+                    fix_th="วางไฟล์โมเดล VR ที่ checkpoints/vr/model.pt หรือกำหนด hnsep: world ใน config",
+                    fix_en="Place the VR checkpoint at checkpoints/vr/model.pt or set hnsep: world in config.",
+                )
                 obj = object.__new__(DecomposedWaveformPyWorld)
                 obj._init(waveform=waveform, samplerate=samplerate, f0=f0, hop_size=hop_size, fft_size=fft_size, win_size=win_size, device=device)
                 return obj

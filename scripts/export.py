@@ -35,29 +35,32 @@ def _configure_console_utf8() -> None:
 
 _configure_console_utf8()
 
-import torch
-import yaml
-
-_ORIGINAL_TORCH_LOAD = torch.load
-
-
-def _patched_torch_load(*args, **kwargs):
-    """รองรับการโหลดไฟล์ .ckpt บน PyTorch 2.6+ โดยไม่ติด weights_only=True"""
-    if "weights_only" not in kwargs:
-        kwargs["weights_only"] = False
-    try:
-        return _ORIGINAL_TORCH_LOAD(*args, **kwargs)
-    except TypeError:
-        kwargs.pop("weights_only", None)
-        return _ORIGINAL_TORCH_LOAD(*args, **kwargs)
-
-
-torch.load = _patched_torch_load
-
 root_dir = pathlib.Path(__file__).resolve().parent.parent
 os.environ["PYTHONPATH"] = str(root_dir)
 if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
+
+import torch
+import yaml
+from utils import safe_torch_load
+
+_ORIGINAL_TORCH_LOAD = torch.load
+
+
+def _patched_torch_load(f, *args, **kwargs):
+    """รองรับการโหลดไฟล์ .ckpt บน PyTorch 2.6+ โดยไม่ติด weights_only=True"""
+    if not args and set(kwargs.keys()).issubset({"map_location"}):
+        return safe_torch_load(f, map_location=kwargs.get("map_location", "cpu"))
+    if "weights_only" not in kwargs:
+        kwargs["weights_only"] = False
+    try:
+        return _ORIGINAL_TORCH_LOAD(f, *args, **kwargs)
+    except TypeError:
+        kwargs.pop("weights_only", None)
+        return _ORIGINAL_TORCH_LOAD(f, *args, **kwargs)
+
+
+torch.load = _patched_torch_load
 
 from utils.hparams import hparams, set_hparams
 

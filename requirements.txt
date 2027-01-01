@@ -1,64 +1,68 @@
 # ==============================================================================
-# 1. Date     : 20/12/2569 BE (20 December 2026 CE)
-# 2. File     : requirements.txt
-# 3. Version  : 2.1 (Python 3.10-3.12 Zero-Conflict, Pre-built Wheels Only)
-# 4. Credits  : Made And Checked By DELTA SYNTH & All Code Agentic AI Engine
-#               Original by DELTA SYNTH & Thai-Fix-DiffSinger Project
-# 5. Location : DiffSinger/requirements.txt
-# 6. Changes  :
-#    - [v2.0] Removed invalid PyPI entry 'aria2', unpinned legacy numba/numpy/
-#             llvmlite/pyworld for Python 3.12 compatibility, added onnx/onnxscript.
-#    - [v2.1] Replaced pyworld with pyworld-prebuilt>=0.3.4 (fixes MSVC build error),
-#             upgraded setuptools>=77.0.3,<81 and PyYAML>=6.0.1,<7.0, pinned
-#             numpy==1.26.4 & ml_dtypes<0.6 to prevent NumPy 2.x breakage, and
-#             kept ezlocalizr commented (handled by built-in YAML fallback).
+# File Name: requirements.txt
+# Version: 2.0
+# Target Folder: root/
+# Purpose: Modern Python 3.10-3.13 & Google Colab compatible dependencies for Thai-Fix-DiffSinger (CLI, Training, Export & GUI).
+# Credits: Made And Checked By DELTA SYNTH & All Agentic AI
+# Original by: DELTA SYNTH & OpenVPI DiffSinger
 # ==============================================================================
-setuptools>=77.0.3,<81
-backports.tarfile>=1.2.0
-PyYAML>=6.0.1,<7.0
-numpy==1.26.4
-ml_dtypes>=0.5.4,<0.6.0
-scipy>=1.11.0,<2.0.0
-librosa>=0.10.0,<0.11.0
-numba>=0.59.0
-llvmlite>=0.42.0
-resampy>=0.4.2
-soundfile>=0.12.1
-pydub>=0.25.1
-audioread
-ffmpeg-python>=0.2.0
-av>=12.0.0,<16
-praat-parselmouth>=0.4.3
-pyworld-prebuilt>=0.3.4
-torchcrepe>=0.0.20
-torchfcpe>=0.0.4
-h5py>=3.10.0
+# NOTE: Install PyTorch / torchaudio matching your hardware (CUDA / ROCm / DirectML / CPU)
+#       e.g. pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu124
+#       (Google Colab pre-installs CUDA PyTorch automatically.)
+
+# --- Core ML, Training & Diffusion ---
+numpy>=1.24.0,<3.0.0
+scipy>=1.11.0
 einops>=0.7.0
-lightning>=2.2.0,<2.5.0
-torchmetrics>=1.2.0
-tensorboard>=2.15.0
-tensorboardX
-matplotlib>=3.7.0
-matplotlib-inline>=0.1.3
-Pillow>=9.1.1
+h5py>=3.9.0
+lightning>=2.5.1
+torchmetrics>=1.3.0
 scikit-learn>=1.3.0
-joblib>=1.1.0
+tensorboard>=2.14.0
+tensorboardX>=2.6.2
+onnxruntime>=1.17.0
+
+# --- Audio Processing & Pitch / HNSEP Extraction ---
+librosa>=0.10.1
+numba>=0.58.0
+soundfile>=0.12.1
+praat-parselmouth>=0.4.3
+# pyworld imports pkg_resources, which was removed in setuptools>=81 on Python 3.12/3.13
+setuptools<81
+pyworld>=0.3.4
+resampy>=0.4.2
+audioread>=3.0.0
+pydub>=0.25.1
+ffmpeg-python>=0.2.0
+av>=12.0.0
+
+# --- Plotting, Config & CLI Utilities ---
+PyYAML>=6.0.1
+click>=8.1.7
 tqdm>=4.66.0
-colorama>=0.4.5
-tabulate>=0.8.10
-json5
-Markdown
+matplotlib>=3.7.0
+Pillow>=10.0.0
 Jinja2>=3.1.2
-requests
-httpx>=0.24.1,<0.28.0
+json5>=0.9.14
+Markdown>=3.5
+joblib>=1.3.0
+sympy>=1.12
+tabulate>=0.9.0
+colorama>=0.4.6
 python-dotenv>=1.0.0
-click
-onnx>=1.16.0
-onnxscript>=0.1.0
-onnxruntime>=1.18.0
-customtkinter>=5.2.0
+fsspec>=2023.10.0
+absl-py>=2.0.0
+requests>=2.31.0
+httpx>=0.27.0
+psutil>=5.9.0
+
+# --- WebUI & Desktop Studio GUI ---
+gradio>=4.44.0
+fastapi>=0.115.0
+uvicorn>=0.30.0
+customtkinter>=5.2.2
 CTkToolTip>=0.8
 CTkListbox>=1.4
 CTkMessagebox>=2.5
-# ezlocalizr (handled by built-in YAML fallback in difftrainer.py; not on PyPI)
+ezlocalizr
 plyer

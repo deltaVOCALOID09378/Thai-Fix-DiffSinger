@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
+# ==============================================================================
+# File Name: difftrainer.py
+# Version: 3.1
+# Target Folder: root/
+# Purpose: DiffSinger AI Training Studio Desktop GUI (Zero-Sprawl Configs, Safe Subprocess Runner & Bilingual Diagnostics).
+# Credits: Made And Checked By DELTA SYNTH & All Agentic AI
+# Original by: DELTA SYNTH
+# ==============================================================================
 """
-DELTA SYNTH — DiffSinger AI Training Studio v3.0.0 (difftrainer.py)
+DELTA SYNTH — DiffSinger AI Training Studio v3.1.0 (difftrainer.py)
 ระบบฝึกสอนและสร้างโมเดลเสียงร้อง AI (DiffSinger) แบบครบวงจร
-คุณสมบัติหลัก:
-  1. รองรับทุกฮาร์ดแวร์แบบไร้ขีดจำกัด: NVIDIA CUDA, AMD DirectML, AMD ROCm/HIP, Intel Arc, Apple MPS และ CPU+GPU Cooperative Hybrid
-  2. ทั้ง CPU และการ์ดจอช่วยกันประมวลผลตั้งแต่ต้นจนจบ (Data Prep -> SOME Pitch -> Binarize -> Train -> ONNX Export)
-  3. หน้าต่าง UI กว้างเต็มจอ (Maximized / Fullscreen Responsive Layout) จัดระเบียบภายใต้มาตรฐาน DELTA SYNTH
-  4. เนื้อหาภาษาไทยครบถ้วน พร้อมคู่มือสอนใช้งานทีละขั้นตอน และตัวอย่างการกรอกข้อมูลอย่างละเอียดในทุกแท็บ
-  5. แสดงสถานะการทำงานแบบเรียลไทม์ตลอดเวลา (Non-Blocking Live Console) พร้อมระบบวิเคราะห์ข้อผิดพลาด สาเหตุ และวิธีแก้ไขปัญหาอัตโนมัติ
 """
 
 import os
@@ -20,6 +22,7 @@ import time
 import shutil
 import random
 import zipfile
+import tempfile
 import threading
 import webbrowser
 import subprocess
@@ -65,6 +68,86 @@ from delta_core import (
     is_linux,
     is_macos,
 )
+from utils.bilingual_logger import (
+    ensure_utf8_stdio,
+    log_error,
+    log_info,
+    log_ok,
+    log_warn,
+)
+
+ensure_utf8_stdio()
+
+
+def _write_yaml_atomic(target_path: str, data: dict) -> str:
+    """Atomically writes UTF-8 YAML via temp sibling + os.replace."""
+    try:
+        from utils.hparams import write_yaml_atomic
+        return str(write_yaml_atomic(target_path, data))
+    except (ImportError, AttributeError):
+        parent = os.path.dirname(os.path.abspath(target_path))
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".cfg_", suffix=".tmp", dir=parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                yaml.safe_dump(data, fh, default_flow_style=False, allow_unicode=True, sort_keys=False)
+            os.replace(tmp_name, target_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return target_path
+
+
+def _conda_env_exists(conda_path_str: str, env_name: str) -> bool:
+    """Checks whether the target Conda environment exists on disk to avoid broken activations."""
+    if not env_name:
+        return False
+    if conda_path_str and conda_path_str != "conda" and os.path.exists(conda_path_str):
+        norm = os.path.normpath(conda_path_str)
+        # Windows: <root>/condabin/conda.bat -> <root>/envs/<env_name>
+        # Unix:    <root>/etc/profile.d/conda.sh -> <root>/envs/<env_name>
+        if norm.endswith(os.path.join("condabin", "conda.bat")):
+            conda_root = os.path.dirname(os.path.dirname(norm))
+        elif norm.endswith(os.path.join("etc", "profile.d", "conda.sh")):
+            conda_root = os.path.dirname(os.path.dirname(os.path.dirname(norm)))
+        else:
+            conda_root = os.path.dirname(norm)
+        if os.path.isdir(os.path.join(conda_root, "envs", env_name)):
+            return True
+    return False
+
+
+def _wrap_conda_command(cmd: str, conda_path_str: str, env_name: str, windows: bool) -> str:
+    """Safely wraps a command for Conda activation WITHOUT the buggy `&& cmd || cmd` double-execution.
+    On Linux/macOS, sources `conda.sh` properly instead of executing it as a binary.
+    Falls back cleanly to running `cmd` directly when the Conda env does not exist.
+    """
+    if not _conda_env_exists(conda_path_str, env_name):
+        return cmd
+    if windows:
+        return f'call "{conda_path_str}" activate {env_name} && {cmd}'
+    if conda_path_str.endswith("conda.sh"):
+        return f'source "{conda_path_str}" && conda activate {env_name} && {cmd}'
+    return f'eval "$(conda shell.bash hook)" && conda activate {env_name} && {cmd}'
+
+
+def _resolve_exp_name_from_dir(ckpt_dir: str, checkpoints_root: str) -> str:
+    """Extracts the DiffSinger experiment name relative to checkpoints/ (never an absolute path)."""
+    if not ckpt_dir:
+        return ""
+    abs_ckpt = os.path.abspath(ckpt_dir)
+    abs_root = os.path.abspath(checkpoints_root)
+    try:
+        rel = os.path.relpath(abs_ckpt, abs_root)
+        if not rel.startswith("..") and rel != ".":
+            return rel.replace("\\", "/")
+    except ValueError:
+        pass
+    return os.path.basename(abs_ckpt)
+
 
 # Initialize deterministic paths & directories
 os.chdir(MAIN_PATH)
@@ -347,6 +430,13 @@ class tabview(ctk.CTkTabview):
     def show_diagnostic_error(self, error_text: str, stage_name: str):
         diag = ThaiErrorDiagnostics.analyze_error(error_text, stage_name)
         self.notify_status(f"พบข้อผิดพลาดในขั้นตอน '{stage_name}': {diag['title']}", level="error", progress=0.0)
+        log_error(
+            f"{diag['title']} ({diag['stage']}): {diag['cause']}",
+            f"Stage '{diag['stage']}' failed: {diag['title']}",
+            code="DS-GUI-ERR",
+            fix_th=diag["solution"],
+            fix_en="Review the Live Process Console log and apply the suggested fix.",
+        )
         report = (
             f"============================================================\n"
             f"❌ [แจ้งเตือนข้อผิดพลาด]: {diag['title']}\n"
@@ -410,65 +500,61 @@ class tabview(ctk.CTkTabview):
     def _execute_command_streaming(self, cmd: str, env_name: str = "difftrainerA", cwd: str = None, stage_name: str = "การประมวลผล") -> bool:
         """
         รันคำสั่งผ่านสภาพแวดล้อม Conda (หรือ Python ของระบบหากไม่มี Conda)
-        พร้อมสตรีมข้อความแจ้งเตือนและสถานะการทำงานเข้าสู่หน้าจอ UI ตลอดเวลาโดยไม่ทำให้โปรแกรมค้าง
+        ป้องกันการรันซ้ำ (&& ||) และรองรับการ source conda.sh บน Linux/macOS อย่างถูกต้อง
         """
         exec_env = hw_mgr.build_execution_env(self.hw_mode.get())
         target_cwd = cwd or main_path
-
-        # Check if conda environment exists; fallback gracefully to system python if not created yet
-        if is_windows():
-            if conda_path != "conda" or shutil.which("conda"):
-                wrapped_cmd = f'"{conda_path}" activate {env_name} >nul 2>&1 && {cmd} || {cmd}'
-            else:
-                wrapped_cmd = cmd
-        else:
-            if conda_path != "conda" or shutil.which("conda"):
-                wrapped_cmd = f'(eval "$(conda shell.bash hook)" && "{conda_path}" activate {env_name} && {cmd}) || {cmd}'
-            else:
-                wrapped_cmd = cmd
+        wrapped_cmd = _wrap_conda_command(cmd, conda_path, env_name, windows=is_windows())
 
         self.log_console(f"▶ [เริ่มขั้นตอน: {stage_name}] (โหมดฮาร์ดแวร์: {self.hw_mode.get()} | โฟลเดอร์: {target_cwd})")
         self.log_console(f"  คำสั่ง: {cmd}")
+        log_info(
+            f"เริ่มขั้นตอน '{stage_name}' ใน {target_cwd}",
+            f"Running stage '{stage_name}' in {target_cwd}: {cmd}",
+            code="DS-GUI-RUN",
+        )
 
         try:
-            with safe_chdir(target_cwd):
-                proc = subprocess.Popen(
-                    wrapped_cmd,
-                    shell=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    env=exec_env,
-                )
-                self.current_process = proc
-                captured_lines = []
-                for raw_line in proc.stdout:
-                    line = raw_line.rstrip()
-                    if not line:
-                        continue
-                    captured_lines.append(line)
-                    if self.app_ref:
-                        self.app_ref.after(0, self.log_console, line)
-                        # Parse step/epoch progress dynamically if present
-                        step_match = re.search(r"(step|steps|epoch)\s*[:=]?\s*(\d+)", line, re.IGNORECASE)
-                        if step_match:
-                            self.app_ref.after(
-                                0,
-                                lambda m=step_match, s=stage_name: self.notify_status(
-                                    f"กำลังดำเนินการ [{s}] — {m.group(1).capitalize()}: {m.group(2)} (CPU + การ์ดจอทำงานร่วมกันปกติ)",
-                                    level="running",
-                                ),
-                            )
-                proc.wait()
-                self.current_process = None
-                if proc.returncode != 0:
-                    err_tail = "\n".join(captured_lines[-25:])
-                    if self.app_ref:
-                        self.app_ref.after(0, self.show_diagnostic_error, err_tail, stage_name)
-                    return False
-                return True
+            popen_kwargs = dict(
+                shell=True,
+                cwd=target_cwd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=exec_env,
+            )
+            if not is_windows() and os.path.exists("/bin/bash"):
+                popen_kwargs["executable"] = "/bin/bash"
+
+            proc = subprocess.Popen(wrapped_cmd, **popen_kwargs)
+            self.current_process = proc
+            captured_lines = []
+            for raw_line in proc.stdout:
+                line = raw_line.rstrip()
+                if not line:
+                    continue
+                captured_lines.append(line)
+                if self.app_ref:
+                    self.app_ref.after(0, self.log_console, line)
+                    step_match = re.search(r"(step|steps|epoch)\s*[:=]?\s*(\d+)", line, re.IGNORECASE)
+                    if step_match:
+                        self.app_ref.after(
+                            0,
+                            lambda m=step_match, s=stage_name: self.notify_status(
+                                f"กำลังดำเนินการ [{s}] — {m.group(1).capitalize()}: {m.group(2)} (CPU + การ์ดจอทำงานร่วมกันปกติ)",
+                                level="running",
+                            ),
+                        )
+            proc.wait()
+            self.current_process = None
+            if proc.returncode != 0:
+                err_tail = "\n".join(captured_lines[-25:])
+                if self.app_ref:
+                    self.app_ref.after(0, self.show_diagnostic_error, err_tail, stage_name)
+                return False
+            return True
         except Exception as e:
             self.current_process = None
             if self.app_ref:
@@ -1876,32 +1962,43 @@ class tabview(ctk.CTkTabview):
             else:
                 merges = {"merged_phoneme_groups": []}
 
+            mode = "acoustic" if selected_config_type == 1 else "variance"
+            raw_proj_name = (
+                config_name.get().strip()
+                if adv_on.get() == "on" and config_name.get().strip()
+                else (os.path.basename(os.path.normpath(ckpt_save_dir)) or os.path.basename(os.path.normpath(data_folder)) or "default_project")
+            )
+            project_name = path_mgr.sanitize_project_name(raw_proj_name)
+            target_cfg_path = path_mgr.get_project_config_path(project_name, mode)
+            binary_dir = path_mgr.get_project_binary_dir(project_name, mode)
+
             if selected_config_type == 1:
-                with open(path_mgr.acoustic_config_file, "r", encoding="utf-8") as f:
-                    cfg_data = yaml.safe_load(f) or {}
-
-                cfg_data["datasets"] = allspeakers
-                cfg_data["num_spk"] = num_spk
-                cfg_data["use_spk_id"] = bool(num_spk > 1)
-                cfg_data["binary_data_dir"] = self.binary_save_dir
-                cfg_data["dictionaries"] = lang["dictionaries"]
-                cfg_data["num_lang"] = len(lang["dictionaries"])
-                cfg_data["use_lang_id"] = bool(len(lang["dictionaries"]) > 1)
-                cfg_data["extra_phonemes"] = lang.get("extra_phonemes", [])
-                cfg_data["merged_phoneme_groups"] = merges.get("merged_phoneme_groups", [])
-                cfg_data.setdefault("augmentation_args", {}).setdefault("random_pitch_shifting", {})["enabled"] = enable_random_aug
-                cfg_data.setdefault("augmentation_args", {}).setdefault("random_time_stretching", {})["enabled"] = enable_stretch_aug
-                cfg_data["use_key_shift_embed"] = enable_random_aug
-                cfg_data["use_speed_embed"] = enable_stretch_aug
-                cfg_data["max_batch_size"] = int(batch)
-                cfg_data["val_check_interval"] = int(save_interval)
-                cfg_data["use_energy_embed"] = energy
-                cfg_data["use_breathiness_embed"] = breathiness
-                cfg_data["use_tension_embed"] = tension
-                cfg_data["use_voicing_embed"] = voicing
-                cfg_data["hnsep"] = "vr" if pre_type else "world"
-                cfg_data["ds_workers"] = hw_mgr.optimal_workers
-
+                cfg_data = {
+                    "base_config": ["configs/acoustic.yaml"],
+                    "datasets": allspeakers,
+                    "num_spk": num_spk,
+                    "use_spk_id": bool(num_spk > 1),
+                    "binary_data_dir": binary_dir,
+                    "dictionaries": lang["dictionaries"],
+                    "num_lang": len(lang["dictionaries"]),
+                    "use_lang_id": bool(len(lang["dictionaries"]) > 1),
+                    "extra_phonemes": lang.get("extra_phonemes", []),
+                    "merged_phoneme_groups": merges.get("merged_phoneme_groups", []),
+                    "augmentation_args": {
+                        "random_pitch_shifting": {"enabled": enable_random_aug},
+                        "random_time_stretching": {"enabled": enable_stretch_aug},
+                    },
+                    "use_key_shift_embed": enable_random_aug,
+                    "use_speed_embed": enable_stretch_aug,
+                    "max_batch_size": int(batch),
+                    "val_check_interval": int(save_interval),
+                    "use_energy_embed": energy,
+                    "use_breathiness_embed": breathiness,
+                    "use_tension_embed": tension,
+                    "use_voicing_embed": voicing,
+                    "hnsep": "vr" if pre_type else "world",
+                    "ds_workers": hw_mgr.optimal_workers,
+                }
                 if backbone:
                     cfg_data["backbone_type"] = "wavenet"
                     cfg_data["backbone_args"] = {"num_channels": 512, "num_layers": 20, "dilation_cycle_length": 4}
@@ -1914,40 +2011,33 @@ class tabview(ctk.CTkTabview):
                         "dropout_rate": 0.0,
                         "strong_cond": True,
                     }
-
-                target_cfg_path = (
-                    os.path.join(path_mgr.diffsinger_configs_dir, f"{config_name.get().strip()}.yaml")
-                    if adv_on.get() == "on"
-                    else path_mgr.acoustic_config_file
-                )
             else:
-                with open(path_mgr.variance_config_file, "r", encoding="utf-8") as f:
-                    cfg_data = yaml.safe_load(f) or {}
-
-                cfg_data["diff_loss_type"] = "l1"
-                cfg_data["main_loss_type"] = "l1"
-                cfg_data["num_spk"] = num_spk
-                cfg_data["use_spk_id"] = bool(num_spk > 1)
-                cfg_data["datasets"] = allspeakers
-                cfg_data["dictionaries"] = lang["dictionaries"]
-                cfg_data["extra_phonemes"] = lang.get("extra_phonemes", [])
-                cfg_data["merged_phoneme_groups"] = merges.get("merged_phoneme_groups", [])
-                cfg_data["num_lang"] = len(lang["dictionaries"])
-                cfg_data["use_lang_id"] = bool(len(lang["dictionaries"]) > 1)
-                cfg_data["binary_data_dir"] = self.binary_save_dir
-                cfg_data["max_batch_size"] = int(batch)
-                cfg_data["val_check_interval"] = int(save_interval)
-                cfg_data["predict_dur"] = duration
-                cfg_data["predict_energy"] = energy
-                cfg_data["predict_breathiness"] = breathiness
-                cfg_data["predict_pitch"] = pitch
-                cfg_data["predict_tension"] = tension
-                cfg_data["predict_voicing"] = voicing
-                cfg_data["use_melody_encoder"] = pitch
-                cfg_data.setdefault("binarization_args", {})["prefer_ds"] = ds
-                cfg_data["hnsep"] = "vr" if pre_type else "world"
-                cfg_data["ds_workers"] = hw_mgr.optimal_workers
-
+                cfg_data = {
+                    "base_config": ["configs/variance.yaml"],
+                    "diff_loss_type": "l1",
+                    "main_loss_type": "l1",
+                    "num_spk": num_spk,
+                    "use_spk_id": bool(num_spk > 1),
+                    "datasets": allspeakers,
+                    "dictionaries": lang["dictionaries"],
+                    "extra_phonemes": lang.get("extra_phonemes", []),
+                    "merged_phoneme_groups": merges.get("merged_phoneme_groups", []),
+                    "num_lang": len(lang["dictionaries"]),
+                    "use_lang_id": bool(len(lang["dictionaries"]) > 1),
+                    "binary_data_dir": binary_dir,
+                    "max_batch_size": int(batch),
+                    "val_check_interval": int(save_interval),
+                    "predict_dur": duration,
+                    "predict_energy": energy,
+                    "predict_breathiness": breathiness,
+                    "predict_pitch": pitch,
+                    "predict_tension": tension,
+                    "predict_voicing": voicing,
+                    "use_melody_encoder": pitch,
+                    "binarization_args": {"prefer_ds": ds},
+                    "hnsep": "vr" if pre_type else "world",
+                    "ds_workers": hw_mgr.optimal_workers,
+                }
                 if backbone:
                     cfg_data["variances_prediction_args"] = {
                         "backbone_type": "lynxnet",
@@ -1967,20 +2057,18 @@ class tabview(ctk.CTkTabview):
                         "backbone_args": {"num_channels": 256, "num_layers": 20, "dilation_cycle_length": 5},
                     }
 
-                target_cfg_path = (
-                    os.path.join(path_mgr.diffsinger_configs_dir, f"{config_name.get().strip()}.yaml")
-                    if adv_on.get() == "on"
-                    else path_mgr.variance_config_file
-                )
-
-            with open(target_cfg_path, "w", encoding="utf-8") as f:
-                yaml.dump(cfg_data, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+            _write_yaml_atomic(target_cfg_path, cfg_data)
 
             global configpath
             configpath = target_cfg_path
             self._update_train_selection_banner()
             self.notify_status(f"บันทึกไฟล์การตั้งค่าสำเร็จที่: {target_cfg_path} (พร้อมสำหรับแท็บที่ 4 ทันที!)", level="success", progress=1.0)
             self.log_console(f"✓ [บันทึกการตั้งค่าสำเร็จ] {target_cfg_path}")
+            log_ok(
+                f"บันทึกไฟล์ Config ประจำโปรเจกต์ที่ {target_cfg_path} สำเร็จ (ไม่แก้ไข configs/)",
+                f"Saved thin per-project config at {target_cfg_path} (configs/ kept immutable).",
+                code="DS-GUI-CFG",
+            )
         except Exception as e:
             self.show_diagnostic_error(str(e), "การบันทึกไฟล์การตั้งค่า (Save Configuration)")
 
@@ -2115,7 +2203,7 @@ class tabview(ctk.CTkTabview):
         global configpath
         selected = filedialog.askopenfilename(
             title=self.L("step1"),
-            initialdir=path_mgr.diffsinger_configs_dir,
+            initialdir=path_mgr.diffsinger_data_dir,
             filetypes=[("Config files", "*.yaml")],
         )
         if selected:
@@ -2134,9 +2222,8 @@ class tabview(ctk.CTkTabview):
         self.is_running_task = True
         try:
             os.chdir(main_path)
-            hw_mgr.patch_diffsinger_for_universal_hardware(path_mgr.diffsinger_dir)
             self.notify_status("กำลังประมวลผลข้อมูลไบนารี (Binarize Dataset) ด้วย CPU + การ์ดจอ...", level="running", progress=0.3)
-            cmd = f'python scripts/binarize.py --config "{configpath}"'
+            cmd = f'"{sys.executable}" scripts/binarize.py --config "{configpath}"'
             ok = self._execute_command_streaming(
                 cmd,
                 env_name="difftrainerA",
@@ -2159,14 +2246,14 @@ class tabview(ctk.CTkTabview):
         self.is_running_task = True
         try:
             os.chdir(main_path)
-            hw_mgr.patch_diffsinger_for_universal_hardware(path_mgr.diffsinger_dir)
             mode_label = "เริ่มการฝึกสอนใหม่" if reset else "ฝึกสอนต่อจาก Checkpoint ล่าสุด"
             self.notify_status(
                 f"กำลังเดินเครื่อง [{mode_label}] โหมดฮาร์ดแวร์: {self.hw_mode.get()} (ดูสถานะสดด้านล่าง)...",
                 level="running",
                 progress=0.5,
             )
-            cmd_parts = ["python", "scripts/train.py", "--config", f'"{configpath}"', "--exp_name", f'"{ckpt_save_dir}"']
+            exp_name = _resolve_exp_name_from_dir(ckpt_save_dir, path_mgr.diffsinger_ckpts_dir)
+            cmd_parts = [f'"{sys.executable}"', "scripts/train.py", "--config", f'"{configpath}"', "--exp_name", f'"{exp_name}"']
             if reset:
                 cmd_parts.append("--reset")
             ok = self._execute_command_streaming(
@@ -2204,7 +2291,7 @@ class tabview(ctk.CTkTabview):
     def _export_onnx_common(self, export_check: int):
         """
         ส่งออกโมเดลเป็น ONNX อย่างปลอดภัย (แก้ไขบั๊กการตั้งชื่อโฟลเดอร์ acoustic/variance ชนกัน
-        และตรวจสอบไฟล์ spk_map.json ให้อัตโนมัติ)
+        และใช้ชื่อ experiment สัมพัทธ์สำหรับ scripts/export.py --exp)
         """
         if not ckpt_save_dir:
             messagebox.showwarning("ข้อมูลไม่ครบถ้วน", "กรุณาเลือกโฟลเดอร์จุดตรวจสอบ (Checkpoint Folder) ก่อนส่งออก ONNX")
@@ -2217,6 +2304,7 @@ class tabview(ctk.CTkTabview):
         try:
             os.chdir(main_path)
             ckpt_save_abs = os.path.abspath(ckpt_save_dir)
+            exp_name = _resolve_exp_name_from_dir(ckpt_save_abs, path_mgr.diffsinger_ckpts_dir)
             onnx_out_abs = os.path.join(ckpt_save_abs, "onnx")
 
             if os.path.exists(onnx_out_abs):
@@ -2256,7 +2344,7 @@ class tabview(ctk.CTkTabview):
             exp_type_str = "acoustic" if export_check == 1 else "variance"
             self.notify_status(f"กำลังแปลงและส่งออกโมเดล {exp_type_str.upper()} เป็นไฟล์ ONNX...", level="running", progress=0.4)
 
-            cmd = f'python scripts/export.py {exp_type_str} --exp "{ckpt_save_abs}" --out "{onnx_out_abs}"'
+            cmd = f'"{sys.executable}" scripts/export.py {exp_type_str} --exp "{exp_name}" --out "{onnx_out_abs}"'
             ok = self._execute_command_streaming(
                 cmd,
                 env_name="difftrainerB",
